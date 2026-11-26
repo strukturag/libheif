@@ -34,7 +34,8 @@ macro(add_heifio_test TEST_FILE)
     target_link_libraries(${TEST_NAME} PRIVATE heif heifio testframework)
     target_include_directories(${TEST_NAME} PRIVATE ${libheif_SOURCE_DIR})
     add_test(NAME ${TEST_NAME} COMMAND ./${TEST_NAME})
-    set_tests_properties(${TEST_NAME} PROPERTIES SKIP_REGULAR_EXPRESSION "[1-9][0-9]* skipped")
+    # Catch2 returns 4 when every case was skipped. A mixed suite can still fail.
+    set_tests_properties(${TEST_NAME} PROPERTIES SKIP_RETURN_CODE 4)
 endmacro()
 
 # --- tests that require access to internal symbols
@@ -236,6 +237,7 @@ set_tests_properties(exif_ifd_loop PROPERTIES TIMEOUT 10)
 find_package(TIFF)
 if (TIFF_FOUND)
     add_heifio_test(tiffdecode)
+    target_link_libraries(tiffdecode PRIVATE TIFF::TIFF)
 else()
     message(INFO " Disabling the TIFF decoder test because libtiff was not found")
 endif ()

@@ -26,6 +26,7 @@
 
 #include "catch_amalgamated.hpp"
 #include <cstdint>
+#include <tiffio.h>
 #include <iostream>
 #include "heifio/decoder.h"
 #include "heifio/decoder_tiff.h"
@@ -103,6 +104,34 @@ TEST_CASE("rgb_planar") {
   checkRGB(input_image);
 }
 
+
+TEST_CASE("16-bit Deflate RGB strips") {
+  if (!TIFFIsCODECConfigured(COMPRESSION_ADOBE_DEFLATE)) {
+    SKIP("TIFF Deflate codec unavailable");
+  }
+
+  // Both 3x5 fixtures use two rows per strip and end with a one-row strip.
+  for (const char* name : {"rgb16-zip-contiguous.tif", "rgb16-zip-separate.tif"}) {
+    CAPTURE(name);
+    InputImage input;
+    const auto path = get_path_for_heifio_test_file(name);
+    REQUIRE(loadTIFF(path.c_str(), 10, &input).code == heif_error_Ok);
+    const auto* image = input.image.get();
+    REQUIRE(heif_image_get_width(image, heif_channel_interleaved) == 3);
+    REQUIRE(heif_image_get_height(image, heif_channel_interleaved) == 5);
+    size_t stride;
+    const auto* plane = heif_image_get_plane_readonly2(image, heif_channel_interleaved, &stride);
+    REQUIRE(plane != nullptr);
+    for (int y = 0; y < 5; ++y) {
+      const auto* row = reinterpret_cast<const uint16_t*>(plane + y * stride);
+      for (int x = 0; x < 3; ++x) {
+        for (int c = 0; c < 3; ++c) {
+          REQUIRE(row[3 * x + c] == (c + 1) * 128 + y * 8 + x);
+        }
+      }
+    }
+  }
+}
 
 void checkRGBA(InputImage input_image) {
   REQUIRE(input_image.orientation == heif_orientation_normal);
