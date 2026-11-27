@@ -214,10 +214,9 @@ heif_error libde265_new_decoder2(void** dec, const heif_decoder_plugin_options* 
   de265_set_parameter_bool(decoder->ctx, DE265_DECODER_PARAM_DISABLE_DEBLOCKING, 1);
   de265_set_parameter_bool(decoder->ctx, DE265_DECODER_PARAM_DISABLE_SAO, 1);
 #else
-  int nThreads = (options->num_threads ? options->num_threads : 1);
-
   // Worker threads are not supported when running on Emscripten.
-  de265_start_worker_threads(decoder->ctx, nThreads);
+  // With 0 threads, the default, libde265 starts no worker and decodes on the calling thread.
+  de265_start_worker_threads(decoder->ctx, options->num_threads);
 #endif
 
   decoder->strict_decoding = options->strict_decoding;
