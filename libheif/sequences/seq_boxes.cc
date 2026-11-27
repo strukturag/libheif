@@ -1385,7 +1385,7 @@ Error VisualSampleEntry::write(StreamWriter& writer) const
   writer.write16(frame_count);
   writer.write_fixed_string(compressorname, 32);
   writer.write16(depth);
-  writer.write16(pre_defined3);
+  writer.write16(static_cast<uint16_t>(pre_defined3));
 
   return Error::Ok;
 }
