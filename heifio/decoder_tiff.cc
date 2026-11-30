@@ -485,6 +485,10 @@ public:
       if (TIFFReadEncodedStrip(m_tif, TIFFComputeStrip(m_tif, row, channel), m_buffer.get(), bytes) == bytes) {
         return reinterpret_cast<const uint16_t*>(m_buffer.get());
       }
+      // A failed strip read can leave the codec unable to resume at this row.
+      if (!TIFFSetDirectory(m_tif, TIFFCurrentDirectory(m_tif))) {
+        return nullptr;
+      }
       m_rows = 1;
     }
     if (TIFFReadScanline(m_tif, m_buffer.get(), row, channel) < 0) {

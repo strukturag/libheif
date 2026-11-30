@@ -133,6 +133,42 @@ TEST_CASE("16-bit Deflate RGB strips") {
   }
 }
 
+TEST_CASE("Deflate strip fallback matches scanline decoding") {
+  if (!TIFFIsCODECConfigured(COMPRESSION_ADOBE_DEFLATE)) {
+    SKIP("TIFF Deflate codec unavailable");
+  }
+
+  // Same pixels as rgb16-zip-contiguous.tif. The middle strip uses a stored
+  // Deflate block with the final byte of its zlib trailer omitted.
+  const auto path = get_path_for_heifio_test_file("rgb16-zip-short-trailer.tif");
+  std::unique_ptr<TIFF, decltype(&TIFFClose)> reference(TIFFOpen(path.c_str(), "r"), &TIFFClose);
+  REQUIRE(reference != nullptr);
+  uint16_t expected[5][9];
+  REQUIRE(TIFFScanlineSize(reference.get()) == sizeof(expected[0]));
+  InputImage input;
+  const auto err = loadTIFF(path.c_str(), 16, &input);
+  for (uint32_t y = 0; y < 5; ++y) {
+    if (TIFFReadScanline(reference.get(), expected[y], y, 0) < 0) {
+      // Some codec versions reject the short trailer even in scanline mode.
+      REQUIRE(err.code == heif_error_Invalid_input);
+      return;
+    }
+  }
+
+  REQUIRE(err.code == heif_error_Ok);
+  REQUIRE(heif_image_get_width(input.image.get(), heif_channel_interleaved) == 3);
+  REQUIRE(heif_image_get_height(input.image.get(), heif_channel_interleaved) == 5);
+  size_t stride;
+  const auto* plane = heif_image_get_plane_readonly2(input.image.get(), heif_channel_interleaved, &stride);
+  REQUIRE(plane != nullptr);
+  for (size_t y = 0; y < 5; ++y) {
+    const auto* row = reinterpret_cast<const uint16_t*>(plane + y * stride);
+    for (size_t i = 0; i < 9; ++i) {
+      REQUIRE(row[i] == expected[y][i]);
+    }
+  }
+}
+
 void checkRGBA(InputImage input_image) {
   REQUIRE(input_image.orientation == heif_orientation_normal);
   REQUIRE(input_image.image != nullptr);
