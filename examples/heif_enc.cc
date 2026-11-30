@@ -1221,12 +1221,11 @@ std::shared_ptr<input_tiles_generator> determine_input_images_tiling(const std::
 class input_tiles_generator_cut_image : public input_tiles_generator
 {
 public:
-  input_tiles_generator_cut_image(const char* filename, int tile_size, int output_bit_depth)
+  input_tiles_generator_cut_image(std::shared_ptr<const heif_image> image, int tile_size)
+    : mImage(std::move(image))
   {
-    mImage = load_image(filename, output_bit_depth);
-
-    mWidth = heif_image_get_primary_width(mImage.image.get());
-    mHeight = heif_image_get_primary_height(mImage.image.get());
+    mWidth = heif_image_get_primary_width(mImage.get());
+    mHeight = heif_image_get_primary_height(mImage.get());
 
     mTileSize = tile_size;
   }
@@ -1237,7 +1236,7 @@ public:
   InputImage get_image(uint32_t tx, uint32_t ty, int output_bit_depth) override
   {
     heif_image* tileImage;
-    heif_error err = heif_image_extract_area(mImage.image.get(), tx * mTileSize, ty * mTileSize, mTileSize, mTileSize,
+    heif_error err = heif_image_extract_area(mImage.get(), tx * mTileSize, ty * mTileSize, mTileSize, mTileSize,
                                              heif_get_global_security_limits(),
                                              &tileImage);
     if (err.code) {
@@ -1251,11 +1250,11 @@ public:
     return tile;
   }
 
-  uint32_t get_image_width() const { return heif_image_get_primary_width(mImage.image.get()); }
-  uint32_t get_image_height() const { return heif_image_get_primary_height(mImage.image.get()); }
+  uint32_t get_image_width() const { return heif_image_get_primary_width(mImage.get()); }
+  uint32_t get_image_height() const { return heif_image_get_primary_height(mImage.get()); }
 
 private:
-  InputImage mImage;
+  std::shared_ptr<const heif_image> mImage;
   uint32_t mWidth, mHeight;
   int mTileSize;
 };
@@ -2346,8 +2345,9 @@ int do_encode_images(heif_context* context, heif_encoder* encoder, heif_encoding
       }
     }
     else if (cut_tiles != 0) {
-      auto cutting_tile_generator = std::make_shared<input_tiles_generator_cut_image>(input_filename.c_str(),
-                                                                         cut_tiles, output_bit_depth);
+      // The representative image may be marked premultiplied below. Keep that flag off the tile source.
+      auto tile_source = premultiplied_alpha ? load_image(input_filename, output_bit_depth).image : image;
+      auto cutting_tile_generator = std::make_shared<input_tiles_generator_cut_image>(std::move(tile_source), cut_tiles);
       tile_generator = cutting_tile_generator;
 
       tiling.num_columns = tile_generator->nColumns();
