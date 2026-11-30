@@ -442,6 +442,71 @@ heif_error readMono(TIFF *tif, uint16_t bps, int output_bit_depth, heif_image **
   return heif_error_ok;
 }
 
+namespace {
+
+// Read whole ZIP strips when possible so libtiff can use libdeflate.
+class TiffSampleRows
+{
+public:
+  TiffSampleRows(TIFF* tif, uint32_t height, uint64_t expected_bytes)
+      : m_tif(tif), m_height(height), m_row_bytes(TIFFScanlineSize(tif))
+  {
+    if (m_row_bytes <= 0) {
+      return;
+    }
+    uint16_t compression = COMPRESSION_NONE;
+    uint32_t rows = 0;
+    TIFFGetFieldDefaulted(tif, TIFFTAG_COMPRESSION, &compression);
+    TIFFGetFieldDefaulted(tif, TIFFTAG_ROWSPERSTRIP, &rows);
+    rows = std::min(rows, height);
+    constexpr tmsize_t max_strip_bytes = 4 * 1024 * 1024;
+    if ((compression == COMPRESSION_ADOBE_DEFLATE || compression == COMPRESSION_DEFLATE) &&
+        rows > 1 && uint64_t(m_row_bytes) == expected_bytes && m_row_bytes <= max_strip_bytes / rows) {
+      m_buffer.reset(static_cast<uint8_t*>(_TIFFmalloc(m_row_bytes * rows)));
+      if (m_buffer) {
+        m_rows = rows;
+        return;
+      }
+    }
+    m_buffer.reset(static_cast<uint8_t*>(_TIFFmalloc(m_row_bytes)));
+  }
+
+  const uint16_t* read(uint32_t row, uint16_t channel)
+  {
+    if (!m_buffer) {
+      return nullptr;
+    }
+    if (m_rows > 1) {
+      const uint32_t offset = row % m_rows;
+      if (offset != 0) {
+        return reinterpret_cast<const uint16_t*>(m_buffer.get() + m_row_bytes * offset);
+      }
+      const auto bytes = m_row_bytes * std::min(m_rows, m_height - row);
+      if (TIFFReadEncodedStrip(m_tif, TIFFComputeStrip(m_tif, row, channel), m_buffer.get(), bytes) == bytes) {
+        return reinterpret_cast<const uint16_t*>(m_buffer.get());
+      }
+      // A failed strip read can leave the codec unable to resume at this row.
+      if (!TIFFSetDirectory(m_tif, TIFFCurrentDirectory(m_tif))) {
+        return nullptr;
+      }
+      m_rows = 1;
+    }
+    if (TIFFReadScanline(m_tif, m_buffer.get(), row, channel) < 0) {
+      return nullptr;
+    }
+    return reinterpret_cast<const uint16_t*>(m_buffer.get());
+  }
+
+private:
+  TIFF* m_tif;
+  uint32_t m_height;
+  tmsize_t m_row_bytes;
+  uint32_t m_rows = 1;
+  std::unique_ptr<uint8_t, decltype(&_TIFFfree)> m_buffer{nullptr, &_TIFFfree};
+};
+
+} // namespace
+
 heif_error readPixelInterleaveRGB(TIFF *tif, uint16_t samplesPerPixel, bool hasAlpha, uint16_t bps, int output_bit_depth, heif_image **image)
 {
   uint32_t width, height;
@@ -552,17 +617,16 @@ heif_error readPixelInterleaveRGB(TIFF *tif, uint16_t samplesPerPixel, bool hasA
     size_t y_stride;
     uint8_t *py = heif_image_get_plane2(*image, channel, &y_stride);
     int bdShift = bps - output_bit_depth;
-    tdata_t buf = _TIFFmalloc(TIFFScanlineSize(tif));
-
+    TiffSampleRows input(tif, height, bps == 16 ? uint64_t(width) * samplesPerPixel * 2 : 0);
     if (output_bit_depth <= 8) {
       for (uint32_t row = 0; row < height; row++) {
-        if (TIFFReadScanline(tif, buf, row, 0) < 0) {
-          _TIFFfree(buf);
+        const uint16_t* src = input.read(row, 0);
+        if (!src) {
           heif_image_release(*image);
           *image = nullptr;
           return {heif_error_Invalid_input, heif_suberror_Unspecified, "Failed to read TIFF scanline"};
         }
-        uint16_t* src = static_cast<uint16_t*>(buf);
+
         uint8_t* dst = py + row * y_stride;
         if (outSpp == samplesPerPixel) {
           for (uint32_t x = 0; x < width * outSpp; x++) {
@@ -580,13 +644,13 @@ heif_error readPixelInterleaveRGB(TIFF *tif, uint16_t samplesPerPixel, bool hasA
     }
     else {
       for (uint32_t row = 0; row < height; row++) {
-        if (TIFFReadScanline(tif, buf, row, 0) < 0) {
-          _TIFFfree(buf);
+        const uint16_t* src = input.read(row, 0);
+        if (!src) {
           heif_image_release(*image);
           *image = nullptr;
           return {heif_error_Invalid_input, heif_suberror_Unspecified, "Failed to read TIFF scanline"};
         }
-        uint16_t* src = static_cast<uint16_t*>(buf);
+
         uint16_t* dst = reinterpret_cast<uint16_t*>(py + row * y_stride);
         if (outSpp == samplesPerPixel) {
           for (uint32_t x = 0; x < width * outSpp; x++) {
@@ -602,7 +666,6 @@ heif_error readPixelInterleaveRGB(TIFF *tif, uint16_t samplesPerPixel, bool hasA
         }
       }
     }
-    _TIFFfree(buf);
   }
   return heif_error_ok;
 }
@@ -669,18 +732,17 @@ heif_error readBandInterleaveRGB(TIFF *tif, uint16_t samplesPerPixel, bool hasAl
     size_t y_stride;
     uint8_t *py = heif_image_get_plane2(*image, channel, &y_stride);
     int bdShift = bps - output_bit_depth;
-    uint8_t *buf = static_cast<uint8_t *>(_TIFFmalloc(TIFFScanlineSize(tif)));
-
+    TiffSampleRows input(tif, height, bps == 16 ? uint64_t(width) * 2 : 0);
     if (output_bit_depth <= 8) {
       for (uint16_t i = 0; i < outSpp; i++) {
         for (uint32_t row = 0; row < height; row++) {
-          if (TIFFReadScanline(tif, buf, row, i) < 0) {
-            _TIFFfree(buf);
+          const uint16_t* src = input.read(row, i);
+          if (!src) {
             heif_image_release(*image);
             *image = nullptr;
             return {heif_error_Invalid_input, heif_suberror_Unspecified, "Failed to read TIFF scanline"};
           }
-          uint16_t* src = reinterpret_cast<uint16_t*>(buf);
+
           uint8_t* dst = py + row * y_stride + i;
           for (uint32_t x = 0; x < width; x++) {
             dst[x * outSpp] = static_cast<uint8_t>(src[x] >> (bps - 8));
@@ -691,13 +753,13 @@ heif_error readBandInterleaveRGB(TIFF *tif, uint16_t samplesPerPixel, bool hasAl
     else {
       for (uint16_t i = 0; i < outSpp; i++) {
         for (uint32_t row = 0; row < height; row++) {
-          if (TIFFReadScanline(tif, buf, row, i) < 0) {
-            _TIFFfree(buf);
+          const uint16_t* src = input.read(row, i);
+          if (!src) {
             heif_image_release(*image);
             *image = nullptr;
             return {heif_error_Invalid_input, heif_suberror_Unspecified, "Failed to read TIFF scanline"};
           }
-          uint16_t* src = reinterpret_cast<uint16_t*>(buf);
+
           uint16_t* dst = reinterpret_cast<uint16_t*>(py + row * y_stride);
           for (uint32_t x = 0; x < width; x++) {
             dst[x * outSpp + i] = static_cast<uint16_t>(src[x] >> bdShift);
@@ -705,7 +767,6 @@ heif_error readBandInterleaveRGB(TIFF *tif, uint16_t samplesPerPixel, bool hasAl
         }
       }
     }
-    _TIFFfree(buf);
   }
   return heif_error_ok;
 }
