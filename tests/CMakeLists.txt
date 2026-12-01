@@ -133,6 +133,10 @@ add_libheif_test(encode_handle_queries)
 add_libheif_test(decoded_bit_depth_mismatch)
 add_libheif_test(write_to_file)
 add_libheif_test(parallel_grid_deadlock)
+# Checks the threads that decode a grid's tiles, which only parallel tile decoding starts.
+if (ENABLE_MULTITHREADING_SUPPORT AND ENABLE_PARALLEL_TILE_DECODING)
+    add_libheif_test(grid_tile_threads)
+endif()
 # The deadlock regression tests decode on a worker thread guarded by a timeout.
 find_package(Threads REQUIRED)
 target_link_libraries(alpha_cycle_deadlock PRIVATE Threads::Threads)

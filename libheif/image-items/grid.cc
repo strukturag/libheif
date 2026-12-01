@@ -24,8 +24,11 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
-#include <future>
+#include <exception>
 #include <mutex>
+#include <condition_variable>
+#include <thread>
+#include <vector>
 #include <optional>
 #include <set>
 #include <algorithm>
@@ -237,19 +240,6 @@ Result<std::shared_ptr<HeifPixelImage>> ImageItem_Grid::decode_compressed_image(
 // would be tautological. The base default checks the composed image against 'ispe',
 // which is the meaningful cross-check (grid-header size vs signaled size).
 
-#if ENABLE_PARALLEL_TILE_DECODING
-static void wait_for_jobs(std::deque<std::future<Error> >* jobs) {
-  if (jobs->empty()) {
-    return;
-  }
-
-  while (!jobs->empty()) {
-    jobs->front().get();
-    jobs->pop_front();
-  }
-}
-#endif
-
 Result<std::shared_ptr<HeifPixelImage>> ImageItem_Grid::decode_full_grid_image(const heif_decoding_options& options, const DecodeTraversalState& decode_state) const
 {
   std::shared_ptr<HeifPixelImage> img; // the decoded image
@@ -298,8 +288,6 @@ Result<std::shared_ptr<HeifPixelImage>> ImageItem_Grid::decode_full_grid_image(c
   std::deque<tile_data> tiles;
   if (get_context()->get_max_decoding_threads() > 0)
     tiles.resize(static_cast<size_t>(grid.get_rows()) * static_cast<size_t>(grid.get_columns()));
-
-  std::deque<std::future<Error> > errs;
 #endif
 
   uint32_t tile_width = 0;
@@ -409,56 +397,145 @@ Result<std::shared_ptr<HeifPixelImage>> ImageItem_Grid::decode_full_grid_image(c
 
 #if ENABLE_PARALLEL_TILE_DECODING
   if (get_context()->get_max_decoding_threads() > 0) {
-    // Process all tiles in a set of background threads.
-    // Do not start more than the maximum number of threads.
+    // Decode the tiles on at most the maximum number of threads, started once for the image,
+    // which each take the next tile from the queue until it is empty. A thread per tile would
+    // start as many threads as the grid has tiles. As documented, the calling thread decodes no
+    // tile itself: it waits for the threads and calls the cancel callback before it starts them
+    // and, while tiles are left and none has failed, whenever a finished tile wakes it. The
+    // threads do not wait for these calls, so more than one tile can finish between two of them.
+    // Only if no thread can be started does it decode the tiles.
+    // As when std::async futures were taken in grid order, the exception of the first tile in
+    // grid order that threw is rethrown here, and if no tile threw, the error of the first
+    // failing tile in grid order is returned.
 
-    while (!tiles.empty() && !cancelled) {
+    std::mutex queue_mutex;
+    std::condition_variable tile_done;
+    size_t next_index = 0;
+    size_t error_index = SIZE_MAX; // the first failing tile, by error or exception
+    size_t exception_index = SIZE_MAX; // the first tile that threw
+    size_t finished_helpers = 0;
+    Error first_error = Error::Ok;
+    std::exception_ptr exception;
 
-      // If maximum number of threads running, wait until first thread finishes
-
-      if (errs.size() >= (size_t) get_context()->get_max_decoding_threads()) {
-        Error e = errs.front().get();
-        errs.pop_front();
-        if (e) {
-          wait_for_jobs(&errs);
-          return e;
-        }
-      }
-
-
-      if (options.cancel_decoding) {
-        if (options.cancel_decoding(options.progress_user_data)) {
+    auto decode_tiles = [&](bool calling_thread) {
+      for (;;) {
+        // The application's cancel callback is only called on the calling thread.
+        if (calling_thread && options.cancel_decoding &&
+            options.cancel_decoding(options.progress_user_data)) {
+          std::lock_guard<std::mutex> lock(queue_mutex);
           cancelled = true;
+          return;
         }
+
+        tile_data data;
+        size_t index;
+        {
+          std::lock_guard<std::mutex> lock(queue_mutex);
+          if (tiles.empty() || cancelled || error_index != SIZE_MAX) {
+            return;
+          }
+          data = tiles.front();
+          tiles.pop_front();
+          index = next_index++;
+        }
+
+        // Skipped tiles leave empty queue entries. Do not decode an unrelated
+        // item (in particular item 0) for such an entry.
+        if (!data.tileID) {
+          continue;
+        }
+
+        Error e = Error::Ok;
+        try {
+          e = decode_and_paste_tile_image(*data.tileID, data.x_origin, data.y_origin, img, options,
+                                          progress_counter, warnings, decode_state);
+        }
+        catch (...) {
+          std::lock_guard<std::mutex> lock(queue_mutex);
+          if (index < exception_index) {
+            exception_index = index;
+            exception = std::current_exception();
+          }
+          error_index = std::min(error_index, index);
+          return;
+        }
+
+        if (e) {
+          std::lock_guard<std::mutex> lock(queue_mutex);
+          if (index < error_index) {
+            error_index = index;
+            first_error = std::move(e);
+          }
+          return;
+        }
+
+        // Wake the calling thread, which calls the cancel callback.
+        tile_done.notify_one();
       }
+    };
 
-
-      // Start a new decoding thread
-
-      tile_data data = tiles.front();
-      tiles.pop_front();
-
-      // Skipped tiles leave empty queue entries. Do not decode an unrelated
-      // item (in particular item 0) or start a job for such an entry.
-      if (!data.tileID) {
-        continue;
-      }
-
-      errs.push_back(std::async(std::launch::async,
-                                &ImageItem_Grid::decode_and_paste_tile_image, this,
-                                *data.tileID, data.x_origin, data.y_origin, std::ref(img), options,
-                                std::ref(progress_counter), warnings, decode_state));
+    // A decode cancelled before it starts decodes no tile.
+    if (options.cancel_decoding && options.cancel_decoding(options.progress_user_data)) {
+      cancelled = true;
     }
 
-    // check for decoding errors in remaining tiles
-
-    while (!errs.empty()) {
-      Error e = errs.front().get();
-      errs.pop_front();
-      if (e) {
-        wait_for_jobs(&errs);
-        return e;
+    size_t threads = std::min(static_cast<size_t>(get_context()->get_max_decoding_threads()), tiles.size());
+    std::vector<std::thread> helpers;
+    helpers.reserve(threads);
+    for (size_t i = 0; i < threads && !cancelled; i++) {
+      try {
+        helpers.emplace_back([&]() {
+          decode_tiles(false);
+          std::lock_guard<std::mutex> lock(queue_mutex);
+          finished_helpers++;
+          tile_done.notify_one();
+        });
       }
+      catch (...) {
+        break; // decode on the threads that did start
+      }
+    }
+
+    if (helpers.empty() && !cancelled) {
+      decode_tiles(true); // no thread could be started
+    }
+
+    try {
+      std::unique_lock<std::mutex> lock(queue_mutex);
+      while (finished_helpers < helpers.size()) {
+        tile_done.wait(lock);
+        if (options.cancel_decoding && !cancelled && error_index == SIZE_MAX && !tiles.empty()) {
+          lock.unlock();
+          bool cancel = options.cancel_decoding(options.progress_user_data) != 0;
+          lock.lock();
+          if (cancel) {
+            cancelled = true;
+          }
+        }
+      }
+    }
+    catch (...) {
+      // The cancel callback threw. Stop the threads and join them before passing the exception
+      // on: destroying a thread that was not joined would terminate the program.
+      {
+        std::lock_guard<std::mutex> lock(queue_mutex);
+        cancelled = true;
+      }
+      for (auto& helper : helpers) {
+        helper.join();
+      }
+      throw;
+    }
+
+    for (auto& helper : helpers) {
+      helper.join();
+    }
+
+    if (exception) {
+      std::rethrow_exception(exception);
+    }
+    if (error_index != SIZE_MAX) {
+      return first_error;
     }
   }
 #endif
