@@ -238,6 +238,31 @@ TEST_CASE("AV1 inter frames retain references across chunks with the same sample
   heif_context_free(ctx);
 }
 
+TEST_CASE("JPEG sequence samples share the prefix from their sample description")
+{
+  if (!heif_have_decoder_for_format(heif_compression_JPEG)) {
+    SKIP("No JPEG decoder available");
+  }
+
+  // Two 32x32 grey images in separate chunks, with their common SOI through
+  // quantization tables in jpgC. Each sample begins at its SOF marker.
+  heif_context* ctx = get_context_for_test_file("sequence_shared_jpeg_prefix.heif");
+  heif_track* track = heif_context_get_track(ctx, 0);
+  REQUIRE(track != nullptr);
+  heif_image* img = nullptr;
+  for (int luma : {48, 160}) {
+    REQUIRE(heif_track_decode_next_image(track, &img, heif_colorspace_YCbCr, heif_chroma_420, nullptr).code == heif_error_Ok);
+    size_t stride;
+    const uint8_t* plane = heif_image_get_plane_readonly2(img, heif_channel_Y, &stride);
+    REQUIRE(plane != nullptr);
+    CHECK(plane[0] == luma);
+    heif_image_release(img);
+  }
+  CHECK(heif_track_decode_next_image(track, &img, heif_colorspace_undefined, heif_chroma_undefined, nullptr).code == heif_error_End_of_sequence);
+  heif_track_release(track);
+  heif_context_free(ctx);
+}
+
 TEST_CASE("sequence decoding drains all frames across chunk decoder changes")
 {
   if (!heif_have_encoder_for_format(heif_compression_AV1) ||

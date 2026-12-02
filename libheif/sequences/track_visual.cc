@@ -380,7 +380,8 @@ Result<std::shared_ptr<HeifPixelImage> > Track_Visual::decode_next_image_sample(
 
       // Configure a fresh decoder or a new pass through the sequence. Consecutive chunks
       // sharing a decoder can contain inter frames that still need its reference pictures.
-      const bool send_configuration = !m_active_decoder || timeline_idx == 0;
+      // A JPEG jpgC holds a common prefix for each individual image.
+      const bool send_configuration = format == heif_compression_JPEG || !m_active_decoder || timeline_idx == 0;
 
       // --- Push data into the decoder.
       Error decodingError = decoder->decode_sequence_frame_from_compressed_data(send_configuration,
