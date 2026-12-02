@@ -285,7 +285,8 @@ Result<std::shared_ptr<HeifPixelImage> > Track_Visual::decode_next_image_sample(
   uintptr_t decoded_sample_idx = 0; // TODO: map this to sample idx + chunk
 
   for (;;) {
-    const SampleTiming& sampleTiming = m_presentation_timeline[m_next_sample_to_be_decoded % m_presentation_timeline.size()];
+    const auto timeline_idx = m_next_sample_to_be_decoded % m_presentation_timeline.size();
+    const SampleTiming& sampleTiming = m_presentation_timeline[timeline_idx];
     sample_idx_in_chunk = sampleTiming.sampleIdx;
     uint32_t chunk_idx = sampleTiming.chunkIdx;
 
@@ -377,15 +378,13 @@ Result<std::shared_ptr<HeifPixelImage> > Track_Visual::decode_next_image_sample(
       // advance decoding index to next in segment
       m_next_sample_to_be_decoded++;
 
-      // Send the decoder configuration when we send the first sample of the chunk.
-      // The configuration NALs might change for each chunk. A decoder that is shared by
-      // consecutive chunks with the same sample description receives them again, which is
-      // harmless (repeated parameter sets / sequence headers), and a decoder that was released
-      // after draining needs them to start again.
-      const bool is_first_sample = (sample_idx_in_chunk == chunk->first_sample_number());
+      // Configure a fresh decoder or a new pass through the sequence. Consecutive chunks
+      // sharing a decoder can contain inter frames that still need its reference pictures.
+      // A JPEG jpgC holds a common prefix for each individual image.
+      const bool send_configuration = format == heif_compression_JPEG || !m_active_decoder || timeline_idx == 0;
 
       // --- Push data into the decoder.
-      Error decodingError = decoder->decode_sequence_frame_from_compressed_data(is_first_sample,
+      Error decodingError = decoder->decode_sequence_frame_from_compressed_data(send_configuration,
                                                                                 options,
                                                                                 sample_idx_in_chunk, // user data
                                                                                 m_heif_context->get_security_limits());
