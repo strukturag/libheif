@@ -30,6 +30,43 @@
 #include <vector>
 
 
+// ICC.1, cicpTag. Only the primaries and transfer describe the RGB samples
+// independently of the encoder's choice of YCbCr matrix and range.
+bool color_profile_raw::get_rgb_cicp_colorimetry(heif_color_profile_nclx& profile) const
+{
+  auto word = [this](size_t offset) {
+    return four_bytes_to_uint32(m_data[offset], m_data[offset + 1], m_data[offset + 2], m_data[offset + 3]);
+  };
+  constexpr size_t table = 132;
+  if (m_data.size() < table || word(0) != m_data.size() || word(36) != fourcc("acsp") ||
+      word(16) != fourcc("RGB ") || (word(12) != fourcc("mntr") && word(12) != fourcc("scnr"))) {
+    return false;
+  }
+
+  const uint32_t count = word(128);
+  if (count > (m_data.size() - table) / 12) {
+    return false;
+  }
+  const size_t table_end = table + size_t(count) * 12;
+  for (size_t entry = table; entry < table_end; entry += 12) {
+    if (word(entry) != fourcc("cicp")) {
+      continue;
+    }
+    const size_t offset = word(entry + 4);
+    if (word(entry + 8) != 12 || offset < table_end || offset % 4 != 0 ||
+        offset > m_data.size() - 12 || word(offset) != fourcc("cicp") || word(offset + 4) != 0 ||
+        m_data[offset + 10] != 0 || m_data[offset + 11] != 1) {
+      return false;
+    }
+    return m_data[offset + 8] != heif_color_primaries_unspecified &&
+           m_data[offset + 9] != heif_transfer_characteristic_unspecified &&
+           heif_nclx_color_profile_set_color_primaries(&profile, m_data[offset + 8]).code == heif_error_Ok &&
+           heif_nclx_color_profile_set_transfer_characteristics(&profile, m_data[offset + 9]).code == heif_error_Ok;
+  }
+  return false;
+}
+
+
 primaries::primaries(float gx, float gy, float bx, float by, float rx, float ry, float wx, float wy)
 {
   defined = true;

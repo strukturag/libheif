@@ -108,6 +108,8 @@ public:
 
   const std::vector<uint8_t>& get_data() const { return m_data; }
 
+  bool get_rgb_cicp_colorimetry(heif_color_profile_nclx& profile) const;
+
   void dump(std::ostream&, Indent&, bool full_log) const override;
 
   Error write(StreamWriter& writer) const override;
