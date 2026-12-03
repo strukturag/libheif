@@ -1,0 +1,4 @@
+[libfuzzer]
+
+[lsan]
+suppressions=sequence_write_fuzzer_lsan_suppressions.txt
