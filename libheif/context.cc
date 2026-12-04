@@ -1716,6 +1716,20 @@ Result<std::shared_ptr<ImageItem>> HeifContext::encode_image(const std::shared_p
   // will extract the alpha plane anyway. We can reuse that plane below instead of having to do a new conversion.
 
   heif_encoding_options options = in_options;
+  heif_color_profile_nclx icc_nclx{};
+  if (encoder->plugin->compression_format == heif_compression_AV1 &&
+      pixel_image->get_colorspace() == heif_colorspace_RGB &&
+      !options.output_nclx_profile && !pixel_image->has_nclx_color_profile()) {
+    const auto& icc = pixel_image->get_color_profile_icc();
+    if (icc) {
+      icc_nclx.version = 1;
+      nclx_profile::defaults().copy_to_heif_color_profile_nclx(&icc_nclx);
+      if (icc->get_rgb_cicp_colorimetry(icc_nclx)) {
+        options.output_nclx_profile = &icc_nclx;
+      }
+    }
+  }
+
 
   std::shared_ptr<HeifPixelImage> colorConvertedImage;
 

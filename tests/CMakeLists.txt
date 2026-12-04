@@ -108,6 +108,7 @@ endif()
 
 add_libheif_test(clap_decode)
 add_libheif_test(encode)
+add_libheif_test(av1_icc_cicp)
 add_libheif_test(encode_grid)
 add_libheif_test(encode_hevc_bitdepth)
 add_libheif_test(sequence_mixed_frame_size)
