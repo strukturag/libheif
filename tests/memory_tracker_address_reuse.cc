@@ -101,3 +101,29 @@ TEST_CASE("partial free after the tracker is gone does not touch a new tracker")
   stale.reset();
   REQUIRE(tracker.get_max_total_memory_used() == 100);
 }
+
+
+TEST_CASE("memory added under a new tracker at the same address is freed from that tracker")
+{
+  heif_security_limits limits = limits_with_total_memory(1000);
+
+  MemoryHandle handle;
+  {
+    TotalMemoryTracker old_tracker(&limits);
+    REQUIRE(!handle.alloc(600, &limits, "test data"));
+  }
+
+  TotalMemoryTracker tracker(&limits);
+
+  // The handle grows under the new tracker, then everything is freed.
+  REQUIRE(!handle.alloc(100, &limits, "test data"));
+  REQUIRE(tracker.get_max_total_memory_used() == 700);
+  handle.free();
+
+  // Nothing is left counted against the new tracker.
+  MemoryHandle other;
+  Error err = other.alloc(1000, &limits, "test data");
+  INFO(err.message);
+  REQUIRE(!err);
+  REQUIRE(other.alloc(1, &limits, "test data"));
+}

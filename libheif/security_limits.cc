@@ -361,6 +361,14 @@ Error MemoryHandle::alloc(size_t memory_amount, const heif_security_limits* limi
 
   // --- register memory usage
 
+  // If this handle still holds memory counted by another tracker (one that was
+  // destroyed, with a new one registered at the same address since), move that
+  // memory over, so that free() takes it from the tracker it was added to.
+  if (m_stats && m_stats != it->second) {
+    m_stats->total_memory_usage -= m_memory_amount;
+    stats.total_memory_usage += m_memory_amount;
+  }
+
   m_limits_context = root_limits;
   m_stats = it->second;
   m_memory_amount += memory_amount;
