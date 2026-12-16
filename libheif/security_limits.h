@@ -226,6 +226,12 @@ heif_security_limits tighten_image_size_limit_for_ispe(const heif_security_limit
                                                        uint32_t coding_unit_size);
 
 
+// Memory usage counters of one TotalMemoryTracker. Shared with the MemoryHandles
+// that allocated against it, so that memory freed after the tracker is gone does
+// not end up in another tracker registered at the same address.
+struct memory_stats;
+
+
 class TotalMemoryTracker
 {
 public:
@@ -239,6 +245,7 @@ public:
 
 private:
   const heif_security_limits* m_limits_context = nullptr;
+  std::shared_ptr<memory_stats> m_stats;
 };
 
 
@@ -266,7 +273,8 @@ public:
   MemoryHandle& operator=(const MemoryHandle&) = delete;
 
   MemoryHandle(MemoryHandle&& other) noexcept
-      : m_limits_context(other.m_limits_context), m_memory_amount(other.m_memory_amount)
+      : m_limits_context(other.m_limits_context), m_stats(std::move(other.m_stats)),
+        m_memory_amount(other.m_memory_amount)
   {
     other.m_limits_context = nullptr;
     other.m_memory_amount = 0;
@@ -277,6 +285,7 @@ public:
     if (this != &other) {
       free();
       m_limits_context = other.m_limits_context;
+      m_stats = std::move(other.m_stats);
       m_memory_amount = other.m_memory_amount;
       other.m_limits_context = nullptr;
       other.m_memory_amount = 0;
@@ -286,6 +295,7 @@ public:
 
 private:
   const heif_security_limits* m_limits_context = nullptr;
+  std::shared_ptr<memory_stats> m_stats;
   size_t m_memory_amount = 0;
 };
 
