@@ -223,20 +223,30 @@ std::mutex& get_memory_usage_mutex()
   return sMutex;
 }
 
-static std::map<const heif_security_limits*, memory_stats> sMemoryUsage;
+// Registered trackers, keyed by the address of their limits. A MemoryHandle keeps the
+// memory_stats it allocated against and must not look them up again by address when it
+// frees: its tracker may be gone by then and another one registered at the same address
+// (issue #1978).
+static std::map<const heif_security_limits*, std::shared_ptr<memory_stats>> sMemoryUsage;
 
 TotalMemoryTracker::TotalMemoryTracker(const heif_security_limits* limits)
 {
   std::lock_guard<std::mutex> lock(get_memory_usage_mutex());
 
-  sMemoryUsage[limits] = {};
+  m_stats = std::make_shared<memory_stats>();
+  sMemoryUsage[limits] = m_stats;
   m_limits_context = limits;
 }
 
 TotalMemoryTracker::~TotalMemoryTracker()
 {
   std::lock_guard<std::mutex> lock(get_memory_usage_mutex());
-  sMemoryUsage.erase(m_limits_context);
+
+  // only remove our own entry, not one registered at the same address after us
+  auto it = sMemoryUsage.find(m_limits_context);
+  if (it != sMemoryUsage.end() && it->second == m_stats) {
+    sMemoryUsage.erase(it);
+  }
 }
 
 
@@ -244,14 +254,7 @@ size_t TotalMemoryTracker::get_max_total_memory_used() const
 {
   std::lock_guard<std::mutex> lock(get_memory_usage_mutex());
 
-  auto it = sMemoryUsage.find(m_limits_context);
-  if (it != sMemoryUsage.end()) {
-    return it->second.max_memory_usage;
-  }
-  else {
-    assert(false);
-    return 0;
-  }
+  return m_stats->max_memory_usage;
 }
 
 
@@ -333,17 +336,19 @@ Error MemoryHandle::alloc(size_t memory_amount, const heif_security_limits* limi
 
   // check against maximum total memory usage
 
+  memory_stats& stats = *it->second;
+
   if (limits_context->max_total_memory != 0 &&
-      it->second.total_memory_usage + memory_amount > limits_context->max_total_memory) {
+      stats.total_memory_usage + memory_amount > limits_context->max_total_memory) {
     std::stringstream sstr;
 
     if (reason_description) {
-      sstr << "Memory usage of " << it->second.total_memory_usage + memory_amount
+      sstr << "Memory usage of " << stats.total_memory_usage + memory_amount
            << " bytes for " << reason_description << " exceeds the security limit of "
            << limits_context->max_total_memory << " bytes of total memory usage";
     }
     else {
-      sstr << "Memory usage of " << it->second.total_memory_usage + memory_amount
+      sstr << "Memory usage of " << stats.total_memory_usage + memory_amount
            << " bytes exceeds the security limit of "
            << limits_context->max_total_memory << " bytes of total memory usage";
     }
@@ -357,13 +362,14 @@ Error MemoryHandle::alloc(size_t memory_amount, const heif_security_limits* limi
   // --- register memory usage
 
   m_limits_context = root_limits;
+  m_stats = it->second;
   m_memory_amount += memory_amount;
 
-  it->second.total_memory_usage += memory_amount;
+  stats.total_memory_usage += memory_amount;
 
   // remember maximum memory usage (for informational purpose)
-  if (it->second.total_memory_usage > it->second.max_memory_usage) {
-    it->second.max_memory_usage = it->second.total_memory_usage;
+  if (stats.total_memory_usage > stats.max_memory_usage) {
+    stats.max_memory_usage = stats.total_memory_usage;
   }
 
   return Error::Ok;
@@ -372,13 +378,11 @@ Error MemoryHandle::alloc(size_t memory_amount, const heif_security_limits* limi
 
 void MemoryHandle::free()
 {
-  if (m_limits_context) {
+  if (m_stats) {
     std::lock_guard<std::mutex> lock(get_memory_usage_mutex());
 
-    auto it = sMemoryUsage.find(m_limits_context);
-    if (it != sMemoryUsage.end()) {
-      it->second.total_memory_usage -= m_memory_amount;
-    }
+    m_stats->total_memory_usage -= m_memory_amount;
+    m_stats.reset();
 
     m_limits_context = nullptr;
     m_memory_amount = 0;
@@ -388,13 +392,10 @@ void MemoryHandle::free()
 
 void MemoryHandle::free(size_t memory_amount)
 {
-  if (m_limits_context) {
+  if (m_stats) {
     std::lock_guard<std::mutex> lock(get_memory_usage_mutex());
 
-    auto it = sMemoryUsage.find(m_limits_context);
-    if (it != sMemoryUsage.end()) {
-      it->second.total_memory_usage -= memory_amount;
-    }
+    m_stats->total_memory_usage -= memory_amount;
 
     m_memory_amount -= memory_amount;
   }
