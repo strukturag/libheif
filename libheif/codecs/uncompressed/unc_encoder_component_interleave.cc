@@ -115,7 +115,7 @@ unc_encoder_component_interleave::unc_encoder_component_interleave(const std::sh
 
     uint16_t bpp = image->get_component_bits_per_pixel(id);
     auto comp_format = to_unc_component_format(image->get_component_datatype(id));
-    bool aligned = (bpp % 8 == 0);
+    bool aligned = true; // make byte-aligned the default
 
     m_components.push_back({id, ch, comp_type, comp_format, bpp, aligned});
   }
@@ -131,7 +131,13 @@ unc_encoder_component_interleave::unc_encoder_component_interleave(const std::sh
   }
 
   for (const auto& comp : m_components) {
-    m_uncC->add_component({m_map_id_to_cmpd_index[comp.component_id], comp.bpp, comp.component_format, 0});
+    uint8_t align_size = 0;
+
+    if (comp.bpp % 8) {
+      align_size = (uint8_t)((comp.bpp + 7u) / 8u); // round up to the nearest byte
+    }
+
+    m_uncC->add_component({m_map_id_to_cmpd_index[comp.component_id], comp.bpp, comp.component_format, align_size});
   }
 
   m_uncC->set_interleave_type(interleave_mode_component);
