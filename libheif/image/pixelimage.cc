@@ -287,6 +287,20 @@ void HeifPixelImage::create(uint32_t width, uint32_t height, heif_colorspace col
   m_height = height;
   m_colorspace = colorspace;
   m_chroma = chroma;
+
+  // The interleaved RRGGBB formats store their samples with a fixed byte order, which can
+  // differ from the byte order of the machine.
+  if (chroma == heif_chroma_interleaved_RRGGBB_BE ||
+      chroma == heif_chroma_interleaved_RRGGBBAA_BE) {
+    m_endian = std::endian::big;
+  }
+  else if (chroma == heif_chroma_interleaved_RRGGBB_LE ||
+           chroma == heif_chroma_interleaved_RRGGBBAA_LE) {
+    m_endian = std::endian::little;
+  }
+  else {
+    m_endian = std::endian::native;
+  }
 }
 
 static uint32_t rounded_size(uint32_t s)
@@ -1150,18 +1164,9 @@ static bool plane_has_sample_with_bits(const void* mem, size_t stride, size_t sa
 
 Error HeifPixelImage::check_sample_value_ranges() const
 {
-  // The interleaved RRGGBB formats store their samples with a fixed byte order, which can
-  // differ from the byte order of the machine.
-  bool swapped_byte_order = false;
 
-  if (m_chroma == heif_chroma_interleaved_RRGGBB_BE ||
-      m_chroma == heif_chroma_interleaved_RRGGBBAA_BE) {
-    swapped_byte_order = (std::endian::native != std::endian::big);
-  }
-  else if (m_chroma == heif_chroma_interleaved_RRGGBB_LE ||
-           m_chroma == heif_chroma_interleaved_RRGGBBAA_LE) {
-    swapped_byte_order = (std::endian::native != std::endian::little);
-  }
+  // Swap endianness when host machine and image differ
+  const bool swapped_byte_order = (m_endian != std::endian::native);
 
   for (const auto& component : m_storage) {
     if (component.m_datatype != heif_component_datatype_unsigned_integer) {
@@ -1189,7 +1194,7 @@ Error HeifPixelImage::check_sample_value_ranges() const
       }
       case 2: {
         auto invalid_bits = static_cast<uint16_t>(0xFFFFu << bit_depth);
-        if (swapped_byte_order && component.m_channel == heif_channel_interleaved) {
+        if (swapped_byte_order) {
           invalid_bits = static_cast<uint16_t>((invalid_bits >> 8) | (invalid_bits << 8));
         }
         out_of_range = plane_has_sample_with_bits(component.mem, component.stride, samples_per_row,
@@ -1693,6 +1698,7 @@ Result<std::shared_ptr<HeifPixelImage>> HeifPixelImage::rotate_ccw(int angle_deg
 
   std::shared_ptr<HeifPixelImage> out_img = std::make_shared<HeifPixelImage>();
   out_img->create(out_width, out_height, m_colorspace, m_chroma);
+  out_img->m_endian = m_endian;
   out_img->copy_metadata_from(*this);
 
 
@@ -2036,6 +2042,7 @@ Result<std::shared_ptr<HeifPixelImage>> HeifPixelImage::crop(uint32_t left, uint
 
   auto out_img = std::make_shared<HeifPixelImage>();
   out_img->create(right - left + 1, bottom - top + 1, m_colorspace, m_chroma);
+  out_img->m_endian = m_endian;
   out_img->copy_metadata_from(*this);
 
 
@@ -2355,6 +2362,7 @@ Error HeifPixelImage::scale_nearest_neighbor(std::shared_ptr<HeifPixelImage>& ou
 
   out_img = std::make_shared<HeifPixelImage>();
   out_img->create(width, height, m_colorspace, m_chroma);
+  out_img->m_endian = m_endian;
 
 
   // --- create output image with scaled planes

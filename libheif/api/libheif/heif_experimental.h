@@ -178,6 +178,27 @@ void heif_pyramid_layer_info_release(heif_pyramid_layer_info*);
 #endif
 
 
+typedef enum heif_endianness
+{
+  heif_endianness_native = 0,
+  heif_endianness_little = 1,
+  heif_endianness_big = 2
+} heif_endianness;
+
+
+/*
+  Throws an error if conflicts if heif_endianness conflicts with heif_chroma
+*/
+LIBHEIF_API
+struct heif_error heif_image_set_endianness(struct heif_image* img,
+                                            enum heif_endianness endianness);
+
+LIBHEIF_API
+enum heif_endianness heif_image_get_endianness(const struct heif_image* img);
+
+
+
+
 #ifdef __cplusplus
 }
 #endif

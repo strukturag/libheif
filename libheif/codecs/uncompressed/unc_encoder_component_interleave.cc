@@ -136,7 +136,7 @@ unc_encoder_component_interleave::unc_encoder_component_interleave(const std::sh
 
   m_uncC->set_interleave_type(interleave_mode_component);
   if (m_use_memcpy) {
-    m_uncC->set_components_little_endian(std::endian::native == std::endian::little);
+    m_uncC->set_components_little_endian(image->get_endian() == std::endian::little);
   }
   else {
     // we use dense packing
