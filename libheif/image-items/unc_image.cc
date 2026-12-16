@@ -269,6 +269,7 @@ Result<std::shared_ptr<ImageItem_uncompressed>> ImageItem_uncompressed::add_unci
 
   uncC->set_number_of_tile_columns(parameters->image_width / parameters->tile_width);
   uncC->set_number_of_tile_rows(parameters->image_height / parameters->tile_height);
+  uncC->set_components_little_endian(prototype->get_endian() == std::endian::little);
 
   unci_image->add_property(uncC, true);
   if (!uncC->is_minimized()) {

@@ -371,6 +371,10 @@ public:
   Result<std::shared_ptr<HeifPixelImage>> extract_image_area(uint32_t x0, uint32_t y0, uint32_t w, uint32_t h,
                                                              const heif_security_limits* limits) const;
 
+  void set_endian(std::endian endian) { m_endian = endian; }
+
+  std::endian get_endian() const { return m_endian; }
+
 
   // --- warnings
 
@@ -461,6 +465,7 @@ private:
   uint32_t m_height = 0;
   heif_colorspace m_colorspace = heif_colorspace_undefined;
   heif_chroma m_chroma = heif_chroma_undefined;
+  std::endian m_endian = std::endian::native;
 
   std::vector<ComponentStorage> m_storage;
   MemoryHandle m_memory_handle;

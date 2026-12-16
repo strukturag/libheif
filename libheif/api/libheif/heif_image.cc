@@ -421,3 +421,78 @@ heif_error heif_image_extend_padding_to_size(heif_image* image, int min_physical
     return heif_error_success;
   }
 }
+
+
+struct heif_error heif_image_set_endianness(struct heif_image* img,
+                                            enum heif_endianness endianness)
+{
+  if (img == nullptr) {
+    return Error{heif_error_Usage_error,
+                 heif_suberror_Invalid_parameter_value,
+                 "Image is null."}.error_struct(nullptr);
+  }
+
+  heif_chroma chroma = img->image->get_chroma_format();
+  switch (chroma) {
+    case heif_chroma_interleaved_RRGGBB_BE:
+    case heif_chroma_interleaved_RRGGBBAA_BE:
+      if (endianness == heif_endianness_little) {
+        return Error{heif_error_Usage_error,
+                     heif_suberror_Invalid_parameter_value,
+                     "Chroma format is big-endian but requested little."}.error_struct(img->image.get());
+      }
+      break;
+
+    case heif_chroma_interleaved_RRGGBB_LE:
+    case heif_chroma_interleaved_RRGGBBAA_LE:
+      if (endianness == heif_endianness_big) {
+        return Error{heif_error_Usage_error,
+                     heif_suberror_Invalid_parameter_value,
+                     "Chroma format is little-endian but requested big."}.error_struct(img->image.get());
+      }
+      break;
+
+    default:
+      break;
+  }
+
+
+  std::endian endian;
+  switch (endianness) {
+    case heif_endianness_native:
+      endian = std::endian::native;
+      break;
+    case heif_endianness_little:
+      endian = std::endian::little;
+      break;
+    case heif_endianness_big:
+      endian = std::endian::big;
+      break;
+    default:
+      return Error{heif_error_Usage_error,
+                   heif_suberror_Invalid_parameter_value,
+                   "Invalid endianness."}.error_struct(img->image.get());
+  }
+
+  img->image->set_endian(endian);
+
+  return heif_error_success;
+}
+
+enum heif_endianness heif_image_get_endianness(const struct heif_image* img)
+{
+  if (img == nullptr) {
+    return heif_endianness_native; // Default to native if image is null
+  }
+
+  std::endian endian = img->image->get_endian();
+  if (endian == std::endian::native) {
+    return heif_endianness_native;
+  } else if (endian == std::endian::little) {
+    return heif_endianness_little;
+  } else if (endian == std::endian::big) {
+    return heif_endianness_big;
+  } else {
+    return heif_endianness_native; // Fallback to native if unknown
+  }
+}
