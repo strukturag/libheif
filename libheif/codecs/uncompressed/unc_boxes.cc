@@ -1350,6 +1350,17 @@ Error Box_snuc::parse(BitstreamRange& range, const heif_security_limits* limits)
             "snuc image dimensions exceed security limit."};
   }
 
+  // Each pixel stores one gain and one offset float in the box, so the
+  // declared dimensions cannot exceed the data actually present. Without
+  // this bound a truncated box of a few dozen bytes can force allocation
+  // and initialisation of up to max_memory_block_size bytes of float
+  // vectors (mirroring the 'cdef', 'pclr' and 'icef' checks).
+  if (num_pixels > range.get_remaining_bytes() / (2 * sizeof(float))) {
+    return {heif_error_Invalid_input,
+            heif_suberror_End_of_data,
+            "snuc box declares more pixels than the box contains"};
+  }
+
   Error err = m_memory_handle.alloc(num_pixels, 2 * sizeof(float), limits, "snuc box");
   if (err) {
     return err;
