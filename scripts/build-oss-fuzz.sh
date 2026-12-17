@@ -367,6 +367,10 @@ PKG_CONFIG="pkg-config --static" PKG_CONFIG_PATH="$DEPS_PATH/lib/pkgconfig:$DEPS
 make -j"$(nproc)"
 
 cp fuzzing/*_fuzzer "$OUT"
+# Package the libFuzzer option files (incl. LSan suppressions for the known
+# third-party encoder leaks) so that ClusterFuzz applies them to the runs.
+cp fuzzing/*_fuzzer.options "$OUT"
+cp fuzzing/*_fuzzer_lsan_suppressions.txt "$OUT"
 cp ../fuzzing/data/dictionary.txt "$OUT/box-fuzzer.dict"
 cp ../fuzzing/data/dictionary.txt "$OUT/file-fuzzer.dict"
 
