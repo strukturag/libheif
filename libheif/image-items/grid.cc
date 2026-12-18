@@ -964,6 +964,13 @@ Error ImageItem_Grid::add_image_tile(uint32_t tile_x, uint32_t tile_y,
                                      const std::shared_ptr<HeifPixelImage>& image,
                                      heif_encoder* encoder)
 {
+  // The position indexes m_grid_tile_ids and the 'dimg' references, both sized rows*columns.
+  if (tile_x >= m_grid_spec.get_columns() || tile_y >= m_grid_spec.get_rows()) {
+    return Error{heif_error_Usage_error,
+                 heif_suberror_Invalid_parameter_value,
+                 "tile_x and/or tile_y are out of range."};
+  }
+
   // TODO(v1.24.x): return an error when the tile does not have the format of the tiles that
   // were added before (colorspace, chroma format, bit depths and components, e.g. an alpha
   // plane that only some of the tiles have). Such a grid is still written here, but the

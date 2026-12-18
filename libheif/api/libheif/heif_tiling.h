@@ -104,13 +104,15 @@ heif_error heif_image_handle_decode_image_tile(const heif_image_handle* in_handl
  * none of them has. A grid whose tiles differ in this is refused when it is decoded.
  *
  * @param ctx The file context
- * @param tiles User allocated array of images that will form the grid.
+ * @param tiles User allocated array of images that will form the grid. It has to hold
+ *              rows*columns entries, none of them nullptr.
  * @param rows The number of rows in the grid.
  * @param columns The number of columns in the grid.
  * @param encoder Defines the encoder to use. See heif_context_get_encoder_for_format()
  * @param input_options Optional, may be nullptr.
  * @param out_image_handle Returns a handle to the grid. The caller is responsible for freeing it.
- * @return Returns an error if ctx, tiles, or encoder is nullptr. If rows or columns is 0.
+ * @return Returns an error if ctx, tiles, or encoder is nullptr, if an entry of tiles is
+ *         nullptr, or if rows or columns is 0.
  */
 LIBHEIF_API
 heif_error heif_context_encode_grid(heif_context* ctx,
@@ -132,6 +134,9 @@ heif_error heif_context_add_grid_image(heif_context* ctx,
 
 // Encodes an image and adds it as the tile at position (tile_x; tile_y) of a tiled image,
 // for example one that was created with heif_context_add_grid_image().
+// The position has to be inside the grid: tile_x has to be smaller than the number of
+// tile columns and tile_y smaller than the number of tile rows; otherwise an error is
+// returned and nothing is added.
 // All tiles of an image have to have the same colorspace, chroma format and bit depths, and
 // they have to consist of the same components. For example, either all tiles have an alpha
 // channel or none of them has. A grid whose tiles differ in this is refused when it is decoded.
