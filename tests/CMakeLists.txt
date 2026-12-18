@@ -227,6 +227,7 @@ else()
     message(WARNING "Tests of the 'uncompressed codec' are not compiled because the uncompressed codec is not enabled (WITH_UNCOMPRESSED_CODEC==OFF)")
 endif ()
 
+add_heifio_test(heifio_input_limits)
 add_heifio_test(exif_ifd_loop)
 set_tests_properties(exif_ifd_loop PROPERTIES TIMEOUT 10)
 
