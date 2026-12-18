@@ -69,6 +69,23 @@ static void deinterleaveYCbCr(const uint8_t* src, uint32_t block_w, uint32_t blo
                               uint8_t* cb_plane, size_t cb_stride,
                               uint8_t* cr_plane, size_t cr_stride);
 
+// TIFFScanlineSize(), TIFFStripSize() and TIFFTileSize() follow the geometry in the TIFF header,
+// which can ask for far more memory than the image needs. Limit them like any other memory block.
+static heif_error checkBufferSize(tmsize_t size)
+{
+  if (size <= 0) {
+    return {heif_error_Invalid_input, heif_suberror_Unspecified, "Invalid TIFF scanline, strip or tile size"};
+  }
+
+  const heif_security_limits* limits = heif_get_global_security_limits();
+  if (limits->max_memory_block_size != 0 && static_cast<uint64_t>(size) > limits->max_memory_block_size) {
+    return {heif_error_Memory_allocation_error, heif_suberror_Security_limit_exceeded,
+            "TIFF scanline, strip or tile buffer exceeds the security limit"};
+  }
+
+  return heif_error_ok;
+}
+
 static bool seekTIFF(TIFF* tif, toff_t offset, int whence) {
   TIFFSeekProc seekProc = TIFFGetSeekProc(tif);
   if (!seekProc) {
@@ -386,7 +403,9 @@ heif_error readMono(TIFF *tif, uint16_t bps, int output_bit_depth, heif_image **
   }
 
   if (bps <= 8) {
-    heif_image_add_plane(*image, heif_channel_Y, (int)width, (int)height, 8);
+    if (heif_error plane_err = add_plane_checked(image, heif_channel_Y, (int)width, (int)height, 8); plane_err.code != heif_error_Ok) {
+      return plane_err;
+    }
 
     size_t y_stride;
     uint8_t *py = heif_image_get_plane2(*image, heif_channel_Y, &y_stride);
@@ -400,12 +419,25 @@ heif_error readMono(TIFF *tif, uint16_t bps, int output_bit_depth, heif_image **
     }
   }
   else {
-    heif_image_add_plane(*image, heif_channel_Y, (int)width, (int)height, output_bit_depth);
+    if (heif_error plane_err = add_plane_checked(image, heif_channel_Y, (int)width, (int)height, output_bit_depth); plane_err.code != heif_error_Ok) {
+      return plane_err;
+    }
 
     size_t y_stride;
     uint8_t *py = heif_image_get_plane2(*image, heif_channel_Y, &y_stride);
     int bdShift = bps - output_bit_depth;
-    tdata_t buf = _TIFFmalloc(TIFFScanlineSize(tif));
+    tmsize_t scanline_size = TIFFScanlineSize(tif);
+    if (heif_error size_err = checkBufferSize(scanline_size); size_err.code != heif_error_Ok) {
+      heif_image_release(*image);
+      *image = nullptr;
+      return size_err;
+    }
+    tdata_t buf = _TIFFmalloc(scanline_size);
+    if (!buf) {
+      heif_image_release(*image);
+      *image = nullptr;
+      return {heif_error_Memory_allocation_error, heif_suberror_Unspecified, "Could not allocate TIFF scanline buffer"};
+    }
 
     if (output_bit_depth <= 8) {
       for (uint32_t row = 0; row < height; row++) {
@@ -462,11 +494,17 @@ heif_error readPixelInterleaveRGB(TIFF *tif, uint16_t samplesPerPixel, bool hasA
     err = heif_image_create((int)width, (int)height, heif_colorspace_YCbCr, chroma, image);
     if (err.code != heif_error_Ok) return err;
 
-    heif_image_add_plane(*image, heif_channel_Y, (int)width, (int)height, 8);
+    if (heif_error plane_err = add_plane_checked(image, heif_channel_Y, (int)width, (int)height, 8); plane_err.code != heif_error_Ok) {
+      return plane_err;
+    }
     uint32_t chroma_w = (width + ycbcr.horiz_sub - 1) / ycbcr.horiz_sub;
     uint32_t chroma_h = (height + ycbcr.vert_sub - 1) / ycbcr.vert_sub;
-    heif_image_add_plane(*image, heif_channel_Cb, (int)chroma_w, (int)chroma_h, 8);
-    heif_image_add_plane(*image, heif_channel_Cr, (int)chroma_w, (int)chroma_h, 8);
+    if (heif_error plane_err = add_plane_checked(image, heif_channel_Cb, (int)chroma_w, (int)chroma_h, 8); plane_err.code != heif_error_Ok) {
+      return plane_err;
+    }
+    if (heif_error plane_err = add_plane_checked(image, heif_channel_Cr, (int)chroma_w, (int)chroma_h, 8); plane_err.code != heif_error_Ok) {
+      return plane_err;
+    }
 
     size_t y_stride, cb_stride, cr_stride;
     uint8_t* y_plane = heif_image_get_plane2(*image, heif_channel_Y, &y_stride);
@@ -478,6 +516,11 @@ heif_error readPixelInterleaveRGB(TIFF *tif, uint16_t samplesPerPixel, bool hasA
     if (rows_per_strip == 0) rows_per_strip = height;
 
     tmsize_t strip_size = TIFFStripSize(tif);
+    if (heif_error size_err = checkBufferSize(strip_size); size_err.code != heif_error_Ok) {
+      heif_image_release(*image);
+      *image = nullptr;
+      return size_err;
+    }
     std::vector<uint8_t> strip_buf(strip_size);
 
     uint32_t n_strips = TIFFNumberOfStrips(tif);
@@ -514,11 +557,24 @@ heif_error readPixelInterleaveRGB(TIFF *tif, uint16_t samplesPerPixel, bool hasA
       return err;
     }
     heif_channel channel = heif_channel_interleaved;
-    heif_image_add_plane(*image, channel, (int)width, (int)height, outSpp * 8);
+    if (heif_error plane_err = add_plane_checked(image, channel, (int)width, (int)height, outSpp * 8); plane_err.code != heif_error_Ok) {
+      return plane_err;
+    }
 
     size_t y_stride;
     uint8_t *py = heif_image_get_plane2(*image, channel, &y_stride);
-    tdata_t buf = _TIFFmalloc(TIFFScanlineSize(tif));
+    tmsize_t scanline_size = TIFFScanlineSize(tif);
+    if (heif_error size_err = checkBufferSize(scanline_size); size_err.code != heif_error_Ok) {
+      heif_image_release(*image);
+      *image = nullptr;
+      return size_err;
+    }
+    tdata_t buf = _TIFFmalloc(scanline_size);
+    if (!buf) {
+      heif_image_release(*image);
+      *image = nullptr;
+      return {heif_error_Memory_allocation_error, heif_suberror_Unspecified, "Could not allocate TIFF scanline buffer"};
+    }
     for (uint32_t row = 0; row < height; row++) {
       if (TIFFReadScanline(tif, buf, row, 0) < 0) {
         _TIFFfree(buf);
@@ -547,12 +603,25 @@ heif_error readPixelInterleaveRGB(TIFF *tif, uint16_t samplesPerPixel, bool hasA
     }
     heif_channel channel = heif_channel_interleaved;
     int planeBitDepth = (output_bit_depth <= 8) ? outSpp * 8 : output_bit_depth;
-    heif_image_add_plane(*image, channel, (int)width, (int)height, planeBitDepth);
+    if (heif_error plane_err = add_plane_checked(image, channel, (int)width, (int)height, planeBitDepth); plane_err.code != heif_error_Ok) {
+      return plane_err;
+    }
 
     size_t y_stride;
     uint8_t *py = heif_image_get_plane2(*image, channel, &y_stride);
     int bdShift = bps - output_bit_depth;
-    tdata_t buf = _TIFFmalloc(TIFFScanlineSize(tif));
+    tmsize_t scanline_size = TIFFScanlineSize(tif);
+    if (heif_error size_err = checkBufferSize(scanline_size); size_err.code != heif_error_Ok) {
+      heif_image_release(*image);
+      *image = nullptr;
+      return size_err;
+    }
+    tdata_t buf = _TIFFmalloc(scanline_size);
+    if (!buf) {
+      heif_image_release(*image);
+      *image = nullptr;
+      return {heif_error_Memory_allocation_error, heif_suberror_Unspecified, "Could not allocate TIFF scanline buffer"};
+    }
 
     if (output_bit_depth <= 8) {
       for (uint32_t row = 0; row < height; row++) {
@@ -633,12 +702,25 @@ heif_error readBandInterleaveRGB(TIFF *tif, uint16_t samplesPerPixel, bool hasAl
       return err;
     }
     heif_channel channel = heif_channel_interleaved;
-    heif_image_add_plane(*image, channel, (int)width, (int)height, outSpp * 8);
+    if (heif_error plane_err = add_plane_checked(image, channel, (int)width, (int)height, outSpp * 8); plane_err.code != heif_error_Ok) {
+      return plane_err;
+    }
 
     size_t y_stride;
     uint8_t *py = heif_image_get_plane2(*image, channel, &y_stride);
 
-    uint8_t *buf = static_cast<uint8_t *>(_TIFFmalloc(TIFFScanlineSize(tif)));
+    tmsize_t scanline_size = TIFFScanlineSize(tif);
+    if (heif_error size_err = checkBufferSize(scanline_size); size_err.code != heif_error_Ok) {
+      heif_image_release(*image);
+      *image = nullptr;
+      return size_err;
+    }
+    uint8_t *buf = static_cast<uint8_t *>(_TIFFmalloc(scanline_size));
+    if (!buf) {
+      heif_image_release(*image);
+      *image = nullptr;
+      return {heif_error_Memory_allocation_error, heif_suberror_Unspecified, "Could not allocate TIFF scanline buffer"};
+    }
     for (uint16_t i = 0; i < outSpp; i++) {
       uint8_t *dest = py + i;
       for (uint32_t row = 0; row < height; row++) {
@@ -664,12 +746,25 @@ heif_error readBandInterleaveRGB(TIFF *tif, uint16_t samplesPerPixel, bool hasAl
     }
     heif_channel channel = heif_channel_interleaved;
     int planeBitDepth = (output_bit_depth <= 8) ? outSpp * 8 : output_bit_depth;
-    heif_image_add_plane(*image, channel, (int)width, (int)height, planeBitDepth);
+    if (heif_error plane_err = add_plane_checked(image, channel, (int)width, (int)height, planeBitDepth); plane_err.code != heif_error_Ok) {
+      return plane_err;
+    }
 
     size_t y_stride;
     uint8_t *py = heif_image_get_plane2(*image, channel, &y_stride);
     int bdShift = bps - output_bit_depth;
-    uint8_t *buf = static_cast<uint8_t *>(_TIFFmalloc(TIFFScanlineSize(tif)));
+    tmsize_t scanline_size = TIFFScanlineSize(tif);
+    if (heif_error size_err = checkBufferSize(scanline_size); size_err.code != heif_error_Ok) {
+      heif_image_release(*image);
+      *image = nullptr;
+      return size_err;
+    }
+    uint8_t *buf = static_cast<uint8_t *>(_TIFFmalloc(scanline_size));
+    if (!buf) {
+      heif_image_release(*image);
+      *image = nullptr;
+      return {heif_error_Memory_allocation_error, heif_suberror_Unspecified, "Could not allocate TIFF scanline buffer"};
+    }
 
     if (output_bit_depth <= 8) {
       for (uint16_t i = 0; i < outSpp; i++) {
@@ -761,7 +856,18 @@ static heif_error readMonoFloat(TIFF* tif, heif_image** image)
     return {heif_error_Memory_allocation_error, heif_suberror_Unspecified, "Failed to get float plane"};
   }
 
-  tdata_t buf = _TIFFmalloc(TIFFScanlineSize(tif));
+  tmsize_t scanline_size = TIFFScanlineSize(tif);
+  if (heif_error size_err = checkBufferSize(scanline_size); size_err.code != heif_error_Ok) {
+    heif_image_release(*image);
+    *image = nullptr;
+    return size_err;
+  }
+  tdata_t buf = _TIFFmalloc(scanline_size);
+  if (!buf) {
+    heif_image_release(*image);
+    *image = nullptr;
+    return {heif_error_Memory_allocation_error, heif_suberror_Unspecified, "Could not allocate TIFF scanline buffer"};
+  }
   for (uint32_t row = 0; row < height; row++) {
     if (TIFFReadScanline(tif, buf, row, 0) < 0) {
       _TIFFfree(buf);
@@ -816,7 +922,18 @@ static heif_error readMonoSignedInt(TIFF* tif, uint16_t bps, heif_image** image)
 
   int bytesPerSample = bps > 8 ? 2 : 1;
   size_t row_bytes = row_elements * bytesPerSample;
-  tdata_t buf = _TIFFmalloc(TIFFScanlineSize(tif));
+  tmsize_t scanline_size = TIFFScanlineSize(tif);
+  if (heif_error size_err = checkBufferSize(scanline_size); size_err.code != heif_error_Ok) {
+    heif_image_release(*image);
+    *image = nullptr;
+    return size_err;
+  }
+  tdata_t buf = _TIFFmalloc(scanline_size);
+  if (!buf) {
+    heif_image_release(*image);
+    *image = nullptr;
+    return {heif_error_Memory_allocation_error, heif_suberror_Unspecified, "Could not allocate TIFF scanline buffer"};
+  }
   for (uint32_t row = 0; row < height; row++) {
     if (TIFFReadScanline(tif, buf, row, 0) < 0) {
       _TIFFfree(buf);
@@ -997,11 +1114,17 @@ static heif_error readYCbCrBlock(
   heif_error err = heif_image_create((int)actual_w, (int)actual_h, heif_colorspace_YCbCr, chroma, out_image);
   if (err.code != heif_error_Ok) return err;
 
-  heif_image_add_plane(*out_image, heif_channel_Y, (int)actual_w, (int)actual_h, 8);
+  if (heif_error plane_err = add_plane_checked(out_image, heif_channel_Y, (int)actual_w, (int)actual_h, 8); plane_err.code != heif_error_Ok) {
+    return plane_err;
+  }
   uint32_t chroma_w = (actual_w + ycbcr.horiz_sub - 1) / ycbcr.horiz_sub;
   uint32_t chroma_h = (actual_h + ycbcr.vert_sub - 1) / ycbcr.vert_sub;
-  heif_image_add_plane(*out_image, heif_channel_Cb, (int)chroma_w, (int)chroma_h, 8);
-  heif_image_add_plane(*out_image, heif_channel_Cr, (int)chroma_w, (int)chroma_h, 8);
+  if (heif_error plane_err = add_plane_checked(out_image, heif_channel_Cb, (int)chroma_w, (int)chroma_h, 8); plane_err.code != heif_error_Ok) {
+    return plane_err;
+  }
+  if (heif_error plane_err = add_plane_checked(out_image, heif_channel_Cr, (int)chroma_w, (int)chroma_h, 8); plane_err.code != heif_error_Ok) {
+    return plane_err;
+  }
 
   size_t y_stride, cb_stride, cr_stride;
   uint8_t* y_plane = heif_image_get_plane2(*out_image, heif_channel_Y, &y_stride);
@@ -1039,11 +1162,17 @@ static heif_error readTiledContiguous(TIFF* tif, uint32_t width, uint32_t height
     heif_error err = heif_image_create((int)width, (int)height, heif_colorspace_YCbCr, chroma, out_image);
     if (err.code != heif_error_Ok) return err;
 
-    heif_image_add_plane(*out_image, heif_channel_Y, (int)width, (int)height, 8);
+    if (heif_error plane_err = add_plane_checked(out_image, heif_channel_Y, (int)width, (int)height, 8); plane_err.code != heif_error_Ok) {
+      return plane_err;
+    }
     uint32_t chroma_w = (width + ycbcr.horiz_sub - 1) / ycbcr.horiz_sub;
     uint32_t chroma_h = (height + ycbcr.vert_sub - 1) / ycbcr.vert_sub;
-    heif_image_add_plane(*out_image, heif_channel_Cb, (int)chroma_w, (int)chroma_h, 8);
-    heif_image_add_plane(*out_image, heif_channel_Cr, (int)chroma_w, (int)chroma_h, 8);
+    if (heif_error plane_err = add_plane_checked(out_image, heif_channel_Cb, (int)chroma_w, (int)chroma_h, 8); plane_err.code != heif_error_Ok) {
+      return plane_err;
+    }
+    if (heif_error plane_err = add_plane_checked(out_image, heif_channel_Cr, (int)chroma_w, (int)chroma_h, 8); plane_err.code != heif_error_Ok) {
+      return plane_err;
+    }
 
     size_t y_stride, cb_stride, cr_stride;
     uint8_t* y_plane = heif_image_get_plane2(*out_image, heif_channel_Y, &y_stride);
@@ -1051,6 +1180,11 @@ static heif_error readTiledContiguous(TIFF* tif, uint32_t width, uint32_t height
     uint8_t* cr_plane = heif_image_get_plane2(*out_image, heif_channel_Cr, &cr_stride);
 
     tmsize_t tile_buf_size = TIFFTileSize(tif);
+    if (heif_error size_err = checkBufferSize(tile_buf_size); size_err.code != heif_error_Ok) {
+      heif_image_release(*out_image);
+      *out_image = nullptr;
+      return size_err;
+    }
     std::vector<uint8_t> tile_buf(tile_buf_size);
 
     uint32_t n_cols = (width - 1) / tile_width + 1;
@@ -1111,6 +1245,11 @@ static heif_error readTiledContiguous(TIFF* tif, uint32_t width, uint32_t height
     }
 
     tmsize_t tile_buf_size = TIFFTileSize(tif);
+    if (heif_error size_err = checkBufferSize(tile_buf_size); size_err.code != heif_error_Ok) {
+      heif_image_release(*out_image);
+      *out_image = nullptr;
+      return size_err;
+    }
     std::vector<uint8_t> tile_buf(tile_buf_size);
 
     uint32_t n_cols = (width - 1) / tile_width + 1;
@@ -1179,6 +1318,11 @@ static heif_error readTiledContiguous(TIFF* tif, uint32_t width, uint32_t height
     int bytesPerSample = bps > 8 ? 2 : 1;
     size_t row_bytes = row_elements * bytesPerSample;
     tmsize_t tile_buf_size = TIFFTileSize(tif);
+    if (heif_error size_err = checkBufferSize(tile_buf_size); size_err.code != heif_error_Ok) {
+      heif_image_release(*out_image);
+      *out_image = nullptr;
+      return size_err;
+    }
     std::vector<uint8_t> tile_buf(tile_buf_size);
 
     uint32_t n_cols = (width - 1) / tile_width + 1;
@@ -1223,12 +1367,19 @@ static heif_error readTiledContiguous(TIFF* tif, uint32_t width, uint32_t height
   if (err.code != heif_error_Ok) return err;
 
   int planeBitDepth = (effectiveBitDepth <= 8) ? outSpp * 8 : effectiveBitDepth;
-  heif_image_add_plane(*out_image, channel, (int)width, (int)height, planeBitDepth);
+  if (heif_error plane_err = add_plane_checked(out_image, channel, (int)width, (int)height, planeBitDepth); plane_err.code != heif_error_Ok) {
+    return plane_err;
+  }
 
   size_t out_stride;
   uint8_t* out_plane = heif_image_get_plane2(*out_image, channel, &out_stride);
 
   tmsize_t tile_buf_size = TIFFTileSize(tif);
+  if (heif_error size_err = checkBufferSize(tile_buf_size); size_err.code != heif_error_Ok) {
+    heif_image_release(*out_image);
+    *out_image = nullptr;
+    return size_err;
+  }
   std::vector<uint8_t> tile_buf(tile_buf_size);
 
   uint32_t n_cols = (width - 1) / tile_width + 1;
@@ -1339,12 +1490,19 @@ static heif_error readTiledSeparate(TIFF* tif, uint32_t width, uint32_t height,
   if (err.code != heif_error_Ok) return err;
 
   int planeBitDepth = (effectiveBitDepth <= 8) ? outSpp * 8 : effectiveBitDepth;
-  heif_image_add_plane(*out_image, channel, (int)width, (int)height, planeBitDepth);
+  if (heif_error plane_err = add_plane_checked(out_image, channel, (int)width, (int)height, planeBitDepth); plane_err.code != heif_error_Ok) {
+    return plane_err;
+  }
 
   size_t out_stride;
   uint8_t* out_plane = heif_image_get_plane2(*out_image, channel, &out_stride);
 
   tmsize_t tile_buf_size = TIFFTileSize(tif);
+  if (heif_error size_err = checkBufferSize(tile_buf_size); size_err.code != heif_error_Ok) {
+    heif_image_release(*out_image);
+    *out_image = nullptr;
+    return size_err;
+  }
   std::vector<uint8_t> tile_buf(tile_buf_size);
 
   uint32_t n_cols = (width - 1) / tile_width + 1;
@@ -1683,6 +1841,9 @@ heif_error TiledTiffReader::readTile(uint32_t tx, uint32_t ty, int output_bit_de
     }
 
     tmsize_t tile_buf_size = TIFFTileSize(tif);
+    if (heif_error size_err = checkBufferSize(tile_buf_size); size_err.code != heif_error_Ok) {
+      return size_err;
+    }
     std::vector<uint8_t> tile_buf(tile_buf_size);
 
     tmsize_t read = TIFFReadEncodedTile(tif, TIFFComputeTile(tif, tx * m_tile_width, ty * m_tile_height, 0, 0),
@@ -1718,6 +1879,11 @@ heif_error TiledTiffReader::readTile(uint32_t tx, uint32_t ty, int output_bit_de
     }
 
     tmsize_t tile_buf_size = TIFFTileSize(tif);
+    if (heif_error size_err = checkBufferSize(tile_buf_size); size_err.code != heif_error_Ok) {
+      heif_image_release(*out_image);
+      *out_image = nullptr;
+      return size_err;
+    }
     std::vector<uint8_t> tile_buf(tile_buf_size);
 
     tmsize_t read = TIFFReadEncodedTile(tif, TIFFComputeTile(tif, tx * m_tile_width, ty * m_tile_height, 0, 0),
@@ -1773,6 +1939,11 @@ heif_error TiledTiffReader::readTile(uint32_t tx, uint32_t ty, int output_bit_de
     int bytesPerSample = m_bits_per_sample > 8 ? 2 : 1;
     size_t row_bytes = row_elements * bytesPerSample;
     tmsize_t tile_buf_size = TIFFTileSize(tif);
+    if (heif_error size_err = checkBufferSize(tile_buf_size); size_err.code != heif_error_Ok) {
+      heif_image_release(*out_image);
+      *out_image = nullptr;
+      return size_err;
+    }
     std::vector<uint8_t> tile_buf(tile_buf_size);
 
     tmsize_t read = TIFFReadEncodedTile(tif, TIFFComputeTile(tif, tx * m_tile_width, ty * m_tile_height, 0, 0),
@@ -1806,12 +1977,19 @@ heif_error TiledTiffReader::readTile(uint32_t tx, uint32_t ty, int output_bit_de
   if (err.code != heif_error_Ok) return err;
 
   int planeBitDepth = (effectiveBitDepth <= 8) ? outSpp * 8 : effectiveBitDepth;
-  heif_image_add_plane(*out_image, channel, (int)actual_w, (int)actual_h, planeBitDepth);
+  if (heif_error plane_err = add_plane_checked(out_image, channel, (int)actual_w, (int)actual_h, planeBitDepth); plane_err.code != heif_error_Ok) {
+    return plane_err;
+  }
 
   size_t out_stride;
   uint8_t* out_plane = heif_image_get_plane2(*out_image, channel, &out_stride);
 
   tmsize_t tile_buf_size = TIFFTileSize(tif);
+  if (heif_error size_err = checkBufferSize(tile_buf_size); size_err.code != heif_error_Ok) {
+    heif_image_release(*out_image);
+    *out_image = nullptr;
+    return size_err;
+  }
   std::vector<uint8_t> tile_buf(tile_buf_size);
 
   if (m_planar_config == PLANARCONFIG_CONTIG) {
