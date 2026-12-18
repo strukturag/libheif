@@ -28,6 +28,7 @@
 #include "image-items/unc_image.h"
 #endif
 
+#include <algorithm>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -170,6 +171,14 @@ heif_error heif_context_encode_grid(heif_context* ctx,
                  heif_suberror_Invalid_parameter_value).error_struct(ctx->context.get());
   }
 
+  const uint32_t num_tiles = static_cast<uint32_t>(rows) * columns;
+
+  // Every entry is dereferenced below, tiles[0] already for the NCLX profile.
+  if (std::any_of(tiles, tiles + num_tiles,
+                  [](const heif_image* tile) { return tile == nullptr; })) {
+    return heif_error_null_pointer_argument;
+  }
+
   // TODO: Don't repeat this code from heif_context_encode_image()
   heif_encoding_options* options = heif_encoding_options_alloc();
 
@@ -193,8 +202,8 @@ heif_error heif_context_encode_grid(heif_context* ctx,
 
   // Convert heif_images to a vector of HeifPixelImages
   std::vector<std::shared_ptr<HeifPixelImage> > pixel_tiles;
-  pixel_tiles.reserve(rows * columns);
-  for (int i = 0; i < rows * columns; i++) {
+  pixel_tiles.reserve(num_tiles);
+  for (uint32_t i = 0; i < num_tiles; i++) {
     pixel_tiles.push_back(tiles[i]->image);
   }
 

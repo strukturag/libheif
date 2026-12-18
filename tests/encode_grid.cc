@@ -485,3 +485,107 @@ TEST_CASE("grid encoding tile-by-tile - uncompressed YCbCr 4:2:0 (extract_area e
   heif_image_handle_release(rhandle);
   heif_context_free(rctx);
 }
+
+
+// Argument validation of the grid encoding API.
+
+namespace {
+
+heif_image* extract_first_tile(const heif_image* src)
+{
+  heif_image* tile = nullptr;
+  REQUIRE(heif_image_extract_area(src, 0, 0, kTileSize, kTileSize, nullptr, &tile).code == heif_error_Ok);
+  REQUIRE(tile != nullptr);
+  return tile;
+}
+
+}  // namespace
+
+
+TEST_CASE("grid encoding rejects a tile position outside the grid",
+          "[heif_context_add_image_tile]")
+{
+  heif_encoder* encoder = get_encoder_or_skip_test(heif_compression_uncompressed);
+  REQUIRE(encoder != nullptr);
+
+  heif_image* src = create_source_image_YCbCr_420();
+  REQUIRE(src != nullptr);
+  heif_image* tile = extract_first_tile(src);
+
+  heif_context* ctx = heif_context_alloc();
+  REQUIRE(ctx != nullptr);
+
+  heif_image_handle* grid_handle = nullptr;
+  REQUIRE(heif_context_add_grid_image(ctx,
+                                      kCols * kTileSize, kRows * kTileSize,
+                                      kCols, kRows,
+                                      nullptr, &grid_handle).code == heif_error_Ok);
+  REQUIRE(grid_handle != nullptr);
+
+  // Control: a position inside the grid is still accepted.
+  REQUIRE(heif_context_add_image_tile(ctx, grid_handle, 0, 0, tile, encoder).code == heif_error_Ok);
+
+  SECTION("tile_x equals the number of columns")
+  {
+    // The index is still inside the tile list, but no such column exists: the
+    // tile used to be stored in the first cell of the second row.
+    heif_error err = heif_context_add_image_tile(ctx, grid_handle, kCols, 0, tile, encoder);
+    INFO("tile_x=" << kCols << " with " << kCols << " columns returned code " << err.code);
+    REQUIRE(err.code != heif_error_Ok);
+  }
+
+  SECTION("tile_y equals the number of rows")
+  {
+    // The index is one past the end of the tile list and of the dimg
+    // references of the grid.
+    heif_error err = heif_context_add_image_tile(ctx, grid_handle, 0, kRows, tile, encoder);
+    INFO("tile_y=" << kRows << " with " << kRows << " rows returned code " << err.code);
+    REQUIRE(err.code != heif_error_Ok);
+  }
+
+  heif_image_handle_release(grid_handle);
+  heif_image_release(tile);
+  heif_image_release(src);
+  heif_encoder_release(encoder);
+  heif_context_free(ctx);
+}
+
+
+TEST_CASE("heif_context_encode_grid rejects a nullptr tile",
+          "[heif_context_encode_grid]")
+{
+  heif_encoder* encoder = get_encoder_or_skip_test(heif_compression_uncompressed);
+  REQUIRE(encoder != nullptr);
+
+  heif_image* src = create_source_image_YCbCr_420();
+  REQUIRE(src != nullptr);
+
+  std::vector<heif_image*> tiles = extract_tiles(src);
+  REQUIRE(tiles.size() == static_cast<size_t>(kRows) * kCols);
+
+  // One missing tile in the middle of the array; the pointer is restored below
+  // so that every tile is still released.
+  heif_image* missing = tiles[2];
+  tiles[2] = nullptr;
+
+  heif_context* ctx = heif_context_alloc();
+  REQUIRE(ctx != nullptr);
+
+  heif_image_handle* grid_handle = nullptr;
+  heif_error err = heif_context_encode_grid(ctx, tiles.data(),
+                                            kRows, kCols,
+                                            encoder, nullptr, &grid_handle);
+  INFO("returned code " << err.code);
+  REQUIRE(err.code == heif_error_Usage_error);
+  REQUIRE(err.subcode == heif_suberror_Null_pointer_argument);
+  REQUIRE(grid_handle == nullptr);
+
+  tiles[2] = missing;
+
+  for (heif_image* t : tiles) {
+    heif_image_release(t);
+  }
+  heif_encoder_release(encoder);
+  heif_context_free(ctx);
+  heif_image_release(src);
+}
