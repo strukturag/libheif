@@ -178,6 +178,19 @@ std::vector<uint8_t> tiff_file(std::vector<TiffEntry> entries, const std::vector
   return v;
 }
 
+// The 89 GB tile does not fit into the signed 32-bit tmsize_t of a 32-bit build. There libtiff reports a tile
+// size of 0 or refuses the directory, and the loader rejects the file as invalid input.
+void require_tile_rejected(const heif_error& err)
+{
+  if (sizeof(size_t) >= 8) {
+    REQUIRE(err.code == heif_error_Memory_allocation_error);
+    REQUIRE(err.subcode == heif_suberror_Security_limit_exceeded);
+  }
+  else {
+    REQUIRE((err.code == heif_error_Memory_allocation_error || err.code == heif_error_Invalid_input));
+  }
+}
+
 }
 
 
@@ -191,8 +204,7 @@ TEST_CASE("tiff tile that is far larger than the image")
 
   InputImage input;
   heif_error err = loadTIFF(file.path.c_str(), 10, &input);
-  REQUIRE(err.code == heif_error_Memory_allocation_error);
-  REQUIRE(err.subcode == heif_suberror_Security_limit_exceeded);
+  require_tile_rejected(err);
   REQUIRE(input.image == nullptr);
 
   heif_error open_err{};
@@ -200,8 +212,7 @@ TEST_CASE("tiff tile that is far larger than the image")
   if (reader) {
     heif_image* image = nullptr;
     err = reader->readTile(0, 0, 10, &image);
-    REQUIRE(err.code == heif_error_Memory_allocation_error);
-    REQUIRE(err.subcode == heif_suberror_Security_limit_exceeded);
+    require_tile_rejected(err);
     REQUIRE(image == nullptr);
   }
 }
