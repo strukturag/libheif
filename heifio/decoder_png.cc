@@ -354,14 +354,28 @@ heif_error loadPNG(const char* filename, int output_bit_depth, InputImage *input
 
   bool has_alpha = (band == 2 || band == 4);
 
+  // Frees the decoded rows and closes the file when the image cannot be created.
+  auto fail = [&](const heif_error& e) {
+    free(profile_data);
+    free(row_pointers[0]);
+    delete[] row_pointers;
+    fclose(fh);
+    return e;
+  };
+
   if (band == 1 && bit_depth == 8) {
     err = heif_image_create((int) width, (int) height,
                             heif_colorspace_monochrome,
                             heif_chroma_monochrome,
                             &image);
-    (void) err;
+    if (err.code != heif_error_Ok) {
+      return fail(err);
+    }
 
-    heif_image_add_plane(image, heif_channel_Y, (int) width, (int) height, 8);
+    err = add_plane_checked(&image, heif_channel_Y, (int) width, (int) height, 8);
+    if (err.code != heif_error_Ok) {
+      return fail(err);
+    }
 
     size_t y_stride;
     size_t a_stride;
@@ -369,7 +383,10 @@ heif_error loadPNG(const char* filename, int output_bit_depth, InputImage *input
     uint8_t* pa = nullptr;
 
     if (has_alpha) {
-      heif_image_add_plane(image, heif_channel_Alpha, (int) width, (int) height, 8);
+      err = add_plane_checked(&image, heif_channel_Alpha, (int) width, (int) height, 8);
+      if (err.code != heif_error_Ok) {
+        return fail(err);
+      }
 
       pa = heif_image_get_plane2(image, heif_channel_Alpha, &a_stride);
     }
@@ -396,11 +413,16 @@ heif_error loadPNG(const char* filename, int output_bit_depth, InputImage *input
                             heif_colorspace_monochrome,
                             heif_chroma_monochrome,
                             &image);
-    (void) err;
+    if (err.code != heif_error_Ok) {
+      return fail(err);
+    }
 
     int bdShift = 16 - output_bit_depth;
 
-    heif_image_add_plane(image, heif_channel_Y, (int) width, (int) height, output_bit_depth);
+    err = add_plane_checked(&image, heif_channel_Y, (int) width, (int) height, output_bit_depth);
+    if (err.code != heif_error_Ok) {
+      return fail(err);
+    }
 
     size_t y_stride;
     size_t a_stride = 0;
@@ -408,7 +430,10 @@ heif_error loadPNG(const char* filename, int output_bit_depth, InputImage *input
     uint16_t* pa = nullptr;
 
     if (has_alpha) {
-      heif_image_add_plane(image, heif_channel_Alpha, (int) width, (int) height, output_bit_depth);
+      err = add_plane_checked(&image, heif_channel_Alpha, (int) width, (int) height, output_bit_depth);
+      if (err.code != heif_error_Ok) {
+        return fail(err);
+      }
 
       pa = (uint16_t*) heif_image_get_plane2(image, heif_channel_Alpha, &a_stride);
     }
@@ -446,10 +471,18 @@ heif_error loadPNG(const char* filename, int output_bit_depth, InputImage *input
                             heif_colorspace_monochrome,
                             heif_chroma_monochrome,
                             &image);
-    (void) err;
+    if (err.code != heif_error_Ok) {
+      return fail(err);
+    }
 
-    heif_image_add_plane(image, heif_channel_Y, (int) width, (int) height, 8);
-    heif_image_add_plane(image, heif_channel_Alpha, (int) width, (int) height, 8);
+    err = add_plane_checked(&image, heif_channel_Y, (int) width, (int) height, 8);
+    if (err.code != heif_error_Ok) {
+      return fail(err);
+    }
+    err = add_plane_checked(&image, heif_channel_Alpha, (int) width, (int) height, 8);
+    if (err.code != heif_error_Ok) {
+      return fail(err);
+    }
 
     size_t stride;
     uint8_t* p = heif_image_get_plane2(image, heif_channel_Y, &stride);
@@ -469,10 +502,15 @@ heif_error loadPNG(const char* filename, int output_bit_depth, InputImage *input
                             heif_colorspace_RGB,
                             has_alpha ? heif_chroma_interleaved_RGBA : heif_chroma_interleaved_RGB,
                             &image);
-    (void) err;
+    if (err.code != heif_error_Ok) {
+      return fail(err);
+    }
 
-    heif_image_add_plane(image, heif_channel_interleaved, (int) width, (int) height,
-                         has_alpha ? 32 : 24);
+    err = add_plane_checked(&image, heif_channel_interleaved, (int) width, (int) height,
+                            has_alpha ? 32 : 24);
+    if (err.code != heif_error_Ok) {
+      return fail(err);
+    }
 
     size_t stride;
     uint8_t* p = heif_image_get_plane2(image, heif_channel_interleaved, &stride);
@@ -503,11 +541,16 @@ heif_error loadPNG(const char* filename, int output_bit_depth, InputImage *input
                               heif_chroma_interleaved_RRGGBB_LE,
                               &image);
     }
-    (void) err;
+    if (err.code != heif_error_Ok) {
+      return fail(err);
+    }
 
     int bdShift = 16 - output_bit_depth;
 
-    heif_image_add_plane(image, heif_channel_interleaved, (int) width, (int) height, output_bit_depth);
+    err = add_plane_checked(&image, heif_channel_interleaved, (int) width, (int) height, output_bit_depth);
+    if (err.code != heif_error_Ok) {
+      return fail(err);
+    }
 
     size_t stride;
     uint8_t* p_out = (uint8_t*) heif_image_get_plane2(image, heif_channel_interleaved, &stride);

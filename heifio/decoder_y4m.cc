@@ -105,7 +105,7 @@ heif_error loadY4M(const char *filename, InputImage *input_image)
     return err;
   }
 
-  if (w < 0 || h < 0) {
+  if (w <= 0 || h <= 0) {
     struct heif_error err = {
         .code = heif_error_Unsupported_feature,
         .subcode = heif_suberror_Unspecified,
@@ -121,9 +121,24 @@ heif_error loadY4M(const char *filename, InputImage *input_image)
     return err;
   }
 
-  heif_image_add_plane(image, heif_channel_Y, w, h, 8);
-  heif_image_add_plane(image, heif_channel_Cb, (w + 1) / 2, (h + 1) / 2, 8);
-  heif_image_add_plane(image, heif_channel_Cr, (w + 1) / 2, (h + 1) / 2, 8);
+  // (w + 1) / 2 would overflow for w == INT_MAX.
+  const int chroma_w = w / 2 + (w & 1);
+  const int chroma_h = h / 2 + (h & 1);
+
+  err = add_plane_checked(&image, heif_channel_Y, w, h, 8);
+  if (err.code != heif_error_Ok) {
+    return err;
+  }
+
+  err = add_plane_checked(&image, heif_channel_Cb, chroma_w, chroma_h, 8);
+  if (err.code != heif_error_Ok) {
+    return err;
+  }
+
+  err = add_plane_checked(&image, heif_channel_Cr, chroma_w, chroma_h, 8);
+  if (err.code != heif_error_Ok) {
+    return err;
+  }
 
   size_t y_stride, cb_stride, cr_stride;
   uint8_t* py = heif_image_get_plane2(image, heif_channel_Y, &y_stride);
@@ -134,12 +149,12 @@ heif_error loadY4M(const char *filename, InputImage *input_image)
     istr.read((char*) (py + y * y_stride), w);
   }
 
-  for (int y = 0; y < (h + 1) / 2; y++) {
-    istr.read((char*) (pcb + y * cb_stride), (w + 1) / 2);
+  for (int y = 0; y < chroma_h; y++) {
+    istr.read((char*) (pcb + y * cb_stride), chroma_w);
   }
 
-  for (int y = 0; y < (h + 1) / 2; y++) {
-    istr.read((char*) (pcr + y * cr_stride), (w + 1) / 2);
+  for (int y = 0; y < chroma_h; y++) {
+    istr.read((char*) (pcr + y * cr_stride), chroma_w);
   }
 
   input_image->image = std::shared_ptr<heif_image>(image,

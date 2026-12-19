@@ -55,4 +55,17 @@ inline heif_error stable_error(const heif_error& err)
   return {err.code, err.subcode, msg.c_str()};
 }
 
+// Adds a plane within the global security limits. The plane size comes from the input file.
+// On failure, the image is released, *image is set to NULL and the returned message stays valid.
+inline heif_error add_plane_checked(heif_image** image, heif_channel channel, int width, int height, int bit_depth)
+{
+  heif_error err = heif_image_add_plane_safe(*image, channel, width, height, bit_depth, heif_get_global_security_limits());
+  if (err.code != heif_error_Ok) {
+    err = stable_error(err);
+    heif_image_release(*image);
+    *image = nullptr;
+  }
+  return err;
+}
+
 #endif //LIBHEIF_DECODER_H
