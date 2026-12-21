@@ -195,6 +195,7 @@ std::shared_ptr<Decoder> Decoder::alloc_for_infe_type(const ImageItem* item)
 #if WITH_UNCOMPRESSED_CODEC
     case fourcc("unci"): {
       auto uncC = item->get_property<Box_uncC>();
+      if (!uncC) return nullptr;
       auto cmpd = item->get_property<Box_cmpd>();
       auto ispe = item->get_property<Box_ispe>();
       auto decoder = std::make_shared<Decoder_uncompressed>(uncC, cmpd, ispe);
