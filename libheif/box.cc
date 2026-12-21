@@ -1148,6 +1148,10 @@ Error Box::read_children(BitstreamRange& range, uint32_t max_number, const heif_
                    sstr.str());
     }
 
+    if (max_number == 0) {
+      return range.get_error();
+    }
+
     m_children.reserve(max_number);
   }
 
