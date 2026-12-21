@@ -1737,13 +1737,25 @@ Error SampleGroupEntry_refs::write(StreamWriter& writer) const
 
 Error SampleGroupEntry_refs::parse(BitstreamRange& range, const heif_security_limits*)
 {
+  if (range.get_remaining_bytes() < 5) {
+    return {
+      heif_error_Invalid_input,
+      heif_suberror_End_of_data,
+      "Truncated 'refs' sample group entry"};
+  }
   m_sample_id = range.read32();
   uint8_t cnt = range.read8();
+  if (range.get_remaining_bytes() < static_cast<uint64_t>(cnt) * 4) {
+    return {
+      heif_error_Invalid_input,
+      heif_suberror_End_of_data,
+      "Truncated 'refs' reference list"};
+  }
   for (uint8_t i = 0; i < cnt; i++) {
     m_direct_reference_sample_id.push_back(range.read32());
   }
 
-  return Error::Ok;
+  return range.get_error();
 }
 
 
@@ -1834,12 +1846,28 @@ Error Box_sgpd::parse(BitstreamRange& range, const heif_security_limits* limits)
 
   }
 
-  if (auto err = m_memory_handle.alloc(entry_count, sizeof(Entry),
+  const uint64_t min_entry_bytes =
+      ((get_version() == 1 && *m_default_length == 0) ? 4 : 0) +
+      ((m_grouping_type == fourcc("refs")) ? 5 : 0);
+  if (min_entry_bytes > 0 && entry_count > range.get_remaining_bytes() / min_entry_bytes) {
+    return {
+      heif_error_Invalid_input,
+      heif_suberror_End_of_data,
+      "'sgpd' entry count exceeds remaining box bytes"};
+  }
+
+  const size_t per_entry_mem = sizeof(Entry) +
+      ((m_grouping_type == fourcc("refs")) ? sizeof(SampleGroupEntry_refs) : 0);
+  if (auto err = m_memory_handle.alloc(entry_count, per_entry_mem,
                                        limits, "the 'sgpd' table")) {
     return err;
   }
 
   for (uint32_t i = 0; i < entry_count; i++) {
+    if (range.eof() || range.error()) {
+      return range.get_error();
+    }
+
     Entry entry;
 
     if (get_version() == 1) {
@@ -1866,7 +1894,7 @@ Error Box_sgpd::parse(BitstreamRange& range, const heif_security_limits* limits)
     m_entries.emplace_back(std::move(entry));
   }
 
-  return Error::Ok;
+  return range.get_error();
 }
 
 
