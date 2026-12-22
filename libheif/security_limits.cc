@@ -338,17 +338,24 @@ Error MemoryHandle::alloc(size_t memory_amount, const heif_security_limits* limi
 
   memory_stats& stats = *it->second;
 
+  // If this handle still holds memory counted by another tracker (one that was
+  // destroyed, with a new one registered at the same address since), that memory
+  // moves over to the new tracker, so that free() takes it from the tracker it
+  // was added to. It has to fit into the limit too.
+  const size_t moved_amount = (m_stats && m_stats != it->second) ? m_memory_amount : 0;
+  const size_t new_total_usage = stats.total_memory_usage + moved_amount + memory_amount;
+
   if (limits_context->max_total_memory != 0 &&
-      stats.total_memory_usage + memory_amount > limits_context->max_total_memory) {
+      new_total_usage > limits_context->max_total_memory) {
     std::stringstream sstr;
 
     if (reason_description) {
-      sstr << "Memory usage of " << stats.total_memory_usage + memory_amount
+      sstr << "Memory usage of " << new_total_usage
            << " bytes for " << reason_description << " exceeds the security limit of "
            << limits_context->max_total_memory << " bytes of total memory usage";
     }
     else {
-      sstr << "Memory usage of " << stats.total_memory_usage + memory_amount
+      sstr << "Memory usage of " << new_total_usage
            << " bytes exceeds the security limit of "
            << limits_context->max_total_memory << " bytes of total memory usage";
     }
@@ -361,19 +368,15 @@ Error MemoryHandle::alloc(size_t memory_amount, const heif_security_limits* limi
 
   // --- register memory usage
 
-  // If this handle still holds memory counted by another tracker (one that was
-  // destroyed, with a new one registered at the same address since), move that
-  // memory over, so that free() takes it from the tracker it was added to.
-  if (m_stats && m_stats != it->second) {
-    m_stats->total_memory_usage -= m_memory_amount;
-    stats.total_memory_usage += m_memory_amount;
+  if (moved_amount) {
+    m_stats->total_memory_usage -= moved_amount;
   }
 
   m_limits_context = root_limits;
   m_stats = it->second;
   m_memory_amount += memory_amount;
 
-  stats.total_memory_usage += memory_amount;
+  stats.total_memory_usage = new_total_usage;
 
   // remember maximum memory usage (for informational purpose)
   if (stats.total_memory_usage > stats.max_memory_usage) {

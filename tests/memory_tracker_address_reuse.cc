@@ -127,3 +127,24 @@ TEST_CASE("memory added under a new tracker at the same address is freed from th
   REQUIRE(!err);
   REQUIRE(other.alloc(1, &limits, "test data"));
 }
+
+
+TEST_CASE("memory moved over to a new tracker counts towards its limit")
+{
+  heif_security_limits limits = limits_with_total_memory(1000);
+
+  MemoryHandle handle;
+  {
+    TotalMemoryTracker old_tracker(&limits);
+    REQUIRE(!handle.alloc(600, &limits, "test data"));
+  }
+
+  TotalMemoryTracker tracker(&limits);
+
+  // 600 bytes are still held, so 500 more do not fit.
+  REQUIRE(handle.alloc(500, &limits, "test data"));
+  REQUIRE(tracker.get_max_total_memory_used() == 0);
+
+  REQUIRE(!handle.alloc(400, &limits, "test data"));
+  REQUIRE(tracker.get_max_total_memory_used() == 1000);
+}
