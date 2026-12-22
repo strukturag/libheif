@@ -43,6 +43,7 @@
 #include "test_utils.h"
 
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace {
@@ -246,4 +247,145 @@ TEST_CASE("iloc extent_length 0 in idat decodes correctly") {
 
 TEST_CASE("iloc extent_length 0 in mdat decodes correctly") {
   decode_and_check(build_mdat_file());
+}
+
+namespace {
+
+struct RangeTrackingReaderData {
+  const std::vector<uint8_t>* file;
+  uint64_t pos = 0;
+  uint64_t max_request_end = 0;
+  bool return_timeout_after_meta = false;
+  uint64_t timeout_threshold = 0;
+};
+
+int64_t tracking_get_position(void* userdata) {
+  return static_cast<int64_t>(static_cast<RangeTrackingReaderData*>(userdata)->pos);
+}
+
+int tracking_read(void* data, size_t size, void* userdata) {
+  auto* d = static_cast<RangeTrackingReaderData*>(userdata);
+  if (d->pos + size > d->file->size()) {
+    return 1;
+  }
+  std::memcpy(data, d->file->data() + d->pos, size);
+  d->pos += size;
+  return 0;
+}
+
+int tracking_seek(int64_t position, void* userdata) {
+  auto* d = static_cast<RangeTrackingReaderData*>(userdata);
+  if (position < 0 || static_cast<uint64_t>(position) > d->file->size()) {
+    return 1;
+  }
+  d->pos = static_cast<uint64_t>(position);
+  return 0;
+}
+
+heif_reader_grow_status tracking_wait_for_file_size(int64_t target_size, void* userdata) {
+  auto* d = static_cast<RangeTrackingReaderData*>(userdata);
+  if (d->return_timeout_after_meta && static_cast<uint64_t>(target_size) > d->timeout_threshold) {
+    return heif_reader_grow_status_timeout;
+  }
+  return static_cast<uint64_t>(target_size) <= d->file->size()
+             ? heif_reader_grow_status_size_reached
+             : heif_reader_grow_status_size_beyond_eof;
+}
+
+heif_reader_range_request_result tracking_request_range(uint64_t start_pos, uint64_t end_pos, void* userdata) {
+  auto* d = static_cast<RangeTrackingReaderData*>(userdata);
+  if (end_pos > d->max_request_end) {
+    d->max_request_end = end_pos;
+  }
+  heif_reader_range_request_result res{};
+  if (end_pos <= d->file->size()) {
+    res.status = heif_reader_grow_status_size_reached;
+    res.range_end = end_pos;
+  }
+  else {
+    res.status = heif_reader_grow_status_size_beyond_eof;
+    res.range_end = d->file->size();
+  }
+  return res;
+}
+
+void tracking_preload_hint(uint64_t, uint64_t, void*) {}
+
+void tracking_release_range(uint64_t, uint64_t, void*) {}
+
+void tracking_release_error_msg(const char*) {}
+
+} // namespace
+
+TEST_CASE("iloc extent_length 0 bounded read does not preload full tail (C API v2)") {
+  auto file = build_mdat_file();
+  // Append a trailing 'free' box so box scanning sees a valid box, and a bounded
+  // read of the 8-byte image must not preload the full tail to EOF.
+  std::vector<uint8_t> trailing(64, 0xAB);
+  append(file, make_box("free", trailing));
+
+  RangeTrackingReaderData data{&file};
+  heif_reader reader{};
+  reader.reader_api_version = 2;
+  reader.get_position = tracking_get_position;
+  reader.read = tracking_read;
+  reader.seek = tracking_seek;
+  reader.wait_for_file_size = tracking_wait_for_file_size;
+  reader.request_range = tracking_request_range;
+  reader.preload_range_hint = tracking_preload_hint;
+  reader.release_file_range = tracking_release_range;
+  reader.release_error_msg = tracking_release_error_msg;
+
+  heif_context* ctx = heif_context_alloc();
+  REQUIRE(ctx != nullptr);
+  heif_error err = heif_context_read_from_reader(ctx, &reader, &data, nullptr);
+  REQUIRE(err.code == heif_error_Ok);
+
+  heif_image_handle* handle = nullptr;
+  REQUIRE(heif_context_get_primary_image_handle(ctx, &handle).code == heif_error_Ok);
+
+  // Reset tracking after header/box scanning so we measure only the item decode read.
+  data.max_request_end = 0;
+
+  heif_image* img = nullptr;
+  err = heif_decode_image(handle, &img, heif_colorspace_monochrome, heif_chroma_monochrome, nullptr);
+  REQUIRE(err.code == heif_error_Ok);
+  check_pixels(img);
+  REQUIRE(data.max_request_end < file.size());
+
+  heif_image_release(img);
+  heif_image_handle_release(handle);
+  heif_context_free(ctx);
+}
+
+TEST_CASE("iloc extent_length 0 v1 timeout fails instead of truncating") {
+  auto file = build_mdat_file();
+  RangeTrackingReaderData data{&file};
+
+  heif_reader reader{};
+  reader.reader_api_version = 1;
+  reader.get_position = tracking_get_position;
+  reader.read = tracking_read;
+  reader.seek = tracking_seek;
+  reader.wait_for_file_size = tracking_wait_for_file_size;
+
+  heif_context* ctx = heif_context_alloc();
+  REQUIRE(ctx != nullptr);
+  heif_error err = heif_context_read_from_reader(ctx, &reader, &data, nullptr);
+  REQUIRE(err.code == heif_error_Ok);
+
+  heif_image_handle* handle = nullptr;
+  REQUIRE(heif_context_get_primary_image_handle(ctx, &handle).code == heif_error_Ok);
+
+  // After metadata parsing completes, time out on any probe into the mdat payload.
+  data.return_timeout_after_meta = true;
+  data.timeout_threshold = file.size() - kPixelData.size();
+
+  heif_image* img = nullptr;
+  err = heif_decode_image(handle, &img, heif_colorspace_monochrome, heif_chroma_monochrome, nullptr);
+  REQUIRE(err.code != heif_error_Ok);
+  REQUIRE(img == nullptr);
+
+  heif_image_handle_release(handle);
+  heif_context_free(ctx);
 }

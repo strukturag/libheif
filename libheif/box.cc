@@ -1873,15 +1873,57 @@ Error Box_iloc::read_data(heif_item_id item_id,
     // so the branches below can use a concrete length.
     uint64_t extent_length = extent.length;
     if (extent_length == 0 && extent.data.empty()) {
+      if (extent.offset > MAX_FILE_POS || item->base_offset > MAX_FILE_POS) {
+        return {heif_error_Invalid_input,
+                heif_suberror_Security_limit_exceeded,
+                "iloc data pointers out of allowed range"};
+      }
       const uint64_t data_start = extent.offset + item->base_offset;
       if (item->construction_method == 0 && istr) {
-        const uint64_t file_size = istr->request_range(data_start, std::numeric_limits<uint64_t>::max());
-        if (file_size == 0 || file_size < data_start) {
-          return {heif_error_Invalid_input,
-                  heif_suberror_End_of_data,
-                  "Implicit iloc extent runs past the end of the file"};
+        if (limited_size) {
+          // For bounded reads, wait only for the requested window instead of
+          // probing to EOF (which would preload the entire tail on range readers).
+          if (offset > MAX_FILE_POS || size > MAX_FILE_POS ||
+              data_start > MAX_FILE_POS - offset ||
+              data_start + offset > MAX_FILE_POS - size) {
+            return {heif_error_Invalid_input,
+                    heif_suberror_Security_limit_exceeded,
+                    "iloc data pointers out of allowed range"};
+          }
+          const uint64_t read_end = data_start + offset + size;
+          StreamReader::grow_status status = istr->wait_for_file_size(read_end);
+          if (status == StreamReader::grow_status::size_beyond_eof) {
+            dest->clear();
+            std::stringstream sstr;
+            sstr << "Extent in iloc box references data outside of file bounds "
+                 << "(points to file position " << data_start << ")\n";
+            return {heif_error_Invalid_input,
+                    heif_suberror_End_of_data,
+                    sstr.str()};
+          }
+          else if (status == StreamReader::grow_status::timeout) {
+            return {heif_error_Invalid_input,
+                    heif_suberror_End_of_data};
+          }
+          extent_length = offset + size;
         }
-        extent_length = file_size - data_start;
+        else {
+          const uint64_t file_size = istr->request_range(data_start, std::numeric_limits<uint64_t>::max());
+          if (file_size == 0) {
+            if (Error err = istr->get_error()) {
+              return err;
+            }
+            return {heif_error_Invalid_input,
+                    heif_suberror_End_of_data,
+                    "Implicit iloc extent runs past the end of the file"};
+          }
+          if (file_size < data_start) {
+            return {heif_error_Invalid_input,
+                    heif_suberror_End_of_data,
+                    "Implicit iloc extent runs past the end of the file"};
+          }
+          extent_length = file_size - data_start;
+        }
       }
       else if (item->construction_method == 1 && idat) {
         if (idat->get_box_size() < idat->get_header_size()) {
