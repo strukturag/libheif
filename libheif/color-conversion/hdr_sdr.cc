@@ -294,7 +294,9 @@ Op_to_sdr_planes::convert_colorspace(const std::shared_ptr<const HeifPixelImage>
             p_out[y * stride_out + x] = (uint8_t) ((in * mulFactor) >> 8);
           }
       } else if (input_bits == 8) {
-        outimg->copy_new_channel_from(input, channel, channel, limits);
+        if (auto err = outimg->copy_new_channel_from(input, channel, channel, limits)) {
+          return err;
+        }
       } else {
         return Error{heif_error_Unsupported_feature,
                      heif_suberror_Unsupported_bit_depth,
