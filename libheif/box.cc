@@ -1873,7 +1873,8 @@ Error Box_iloc::read_data(heif_item_id item_id,
     // so the branches below can use a concrete length.
     uint64_t extent_length = extent.length;
     if (extent_length == 0 && !extent.is_in_memory) {
-      if (extent.offset > MAX_FILE_POS || item->base_offset > MAX_FILE_POS) {
+      if (extent.offset > MAX_FILE_POS || item->base_offset > MAX_FILE_POS ||
+          extent.offset > MAX_FILE_POS - item->base_offset) {
         return {heif_error_Invalid_input,
                 heif_suberror_Security_limit_exceeded,
                 "iloc data pointers out of allowed range"};
