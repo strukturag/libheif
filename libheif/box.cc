@@ -4464,12 +4464,14 @@ Error Box_idat::read_data(const std::shared_ptr<StreamReader>& istr,
   }
 
 
-  // move to start of data
-  if (start > (uint64_t) m_data_start_pos + get_box_size()) {
-    return Error(heif_error_Invalid_input,
-                 heif_suberror_End_of_data);
+  // The data starts after the box header. Check the range against the payload size,
+  // not against the full box size, so that we do not read into the following box.
+  uint64_t payload_size = 0;
+  if (get_box_size() > get_header_size()) {
+    payload_size = get_box_size() - get_header_size();
   }
-  else if (length > get_box_size() || start + length > get_box_size()) {
+
+  if (start > payload_size || length > payload_size - start) {
     return Error(heif_error_Invalid_input,
                  heif_suberror_End_of_data);
   }
