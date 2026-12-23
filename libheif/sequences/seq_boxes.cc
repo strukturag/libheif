@@ -554,6 +554,13 @@ Error Box_stts::parse(BitstreamRange& range, const heif_security_limits* limits)
     };
   }
 
+  if (entry_count > range.get_remaining_bytes() / 8) {
+    return {
+      heif_error_Invalid_input,
+      heif_suberror_End_of_data,
+      "'stts' box entry count exceeds remaining box bytes"};
+  }
+
   if (auto err = m_memory_handle.alloc(entry_count, sizeof(TimeToSample),
                                        limits, "the 'stts' table")) {
     return err;
@@ -733,6 +740,13 @@ Error Box_ctts::parse(BitstreamRange& range, const heif_security_limits* limits)
       heif_suberror_Security_limit_exceeded,
       "Security limit for maximum number of sequence frames exceeded"
     };
+  }
+
+  if (entry_count > range.get_remaining_bytes() / 8) {
+    return {
+      heif_error_Invalid_input,
+      heif_suberror_End_of_data,
+      "'ctts' box entry count exceeds remaining box bytes"};
   }
 
   if (auto err = m_memory_handle.alloc(entry_count, sizeof(OffsetToSample),
@@ -940,6 +954,13 @@ Error Box_stsc::parse(BitstreamRange& range, const heif_security_limits* limits)
       "Number of chunks in `stsc` box exceeds security limits of maximum number of frames."};
   }
 
+
+  if (entry_count > range.get_remaining_bytes() / 12) {
+    return {
+      heif_error_Invalid_input,
+      heif_suberror_End_of_data,
+      "'stsc' box entry count exceeds remaining box bytes"};
+  }
 
   if (auto err = m_memory_handle.alloc(entry_count, sizeof(SampleToChunk),
                                        limits, "the 'stsc' table")) {
@@ -2062,6 +2083,13 @@ Error Box_saiz::parse(BitstreamRange& range, const heif_security_limits* limits)
   }
 
   if (m_default_sample_info_size == 0) {
+    if (m_num_samples > range.get_remaining_bytes()) {
+      return {
+        heif_error_Invalid_input,
+        heif_suberror_End_of_data,
+        "'saiz' sample count exceeds remaining box bytes"};
+    }
+
     // check required memory
 
     uint64_t mem_size = m_num_samples;
@@ -2212,6 +2240,14 @@ Error Box_saio::parse(BitstreamRange& range, const heif_security_limits* limits)
       heif_suberror_Security_limit_exceeded,
       "Number of 'saio' chunks exceeds the maximum number of sequence frames."
     };
+  }
+
+  const uint64_t entry_wire_size = (get_version() == 1) ? 8 : 4;
+  if (num_chunks > range.get_remaining_bytes() / entry_wire_size) {
+    return {
+      heif_error_Invalid_input,
+      heif_suberror_End_of_data,
+      "'saio' chunk count exceeds remaining box bytes"};
   }
 
   if (auto err = m_memory_handle.alloc(num_chunks, sizeof(uint64_t),
