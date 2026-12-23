@@ -226,6 +226,10 @@ public:
       if (result == heif_reader_grow_status_size_reached) {
         return hi;
       }
+      else if (result == heif_reader_grow_status_timeout) {
+        m_last_error = {heif_error_Invalid_input, heif_suberror_End_of_data, "Input reader timed out"};
+        return 0;
+      }
       else {
         uint64_t pos = m_func_table->get_position(m_userdata);
         return bisect_filesize(pos, hi);
@@ -247,6 +251,10 @@ public:
     auto result = m_func_table->wait_for_file_size(static_cast<int64_t>(pos), m_userdata);
     if (result == heif_reader_grow_status_size_reached) {
       return bisect_filesize(pos, maxi);
+    }
+    else if (result == heif_reader_grow_status_timeout) {
+      m_last_error = {heif_error_Invalid_input, heif_suberror_End_of_data, "Input reader timed out"};
+      return 0;
     }
     else {
       return bisect_filesize(mini, pos);

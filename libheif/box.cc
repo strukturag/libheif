@@ -1866,13 +1866,100 @@ Error Box_iloc::read_data(heif_item_id item_id,
 
   for (const auto& extent : item->extents) {
 
+    // ISO/IEC 14496-12: an extent_length of 0 means the length is implicit:
+    // for construction_method 0 it runs to the end of the file, for
+    // construction_method 1 to the end of the idat box. Resolve it here
+    // (only for extents parsed from a file, which carry no in-memory data)
+    // so the branches below can use a concrete length.
+    uint64_t extent_length = extent.length;
+    if (extent_length == 0 && !extent.is_in_memory) {
+      if (extent.offset > MAX_FILE_POS || item->base_offset > MAX_FILE_POS ||
+          extent.offset > MAX_FILE_POS - item->base_offset) {
+        return {heif_error_Invalid_input,
+                heif_suberror_Security_limit_exceeded,
+                "iloc data pointers out of allowed range"};
+      }
+      const uint64_t data_start = extent.offset + item->base_offset;
+      if (item->construction_method == 0 && istr) {
+        if (limited_size) {
+          // For bounded reads, wait only for the requested window instead of
+          // probing to EOF (which would preload the entire tail on range readers).
+          if (offset > MAX_FILE_POS || size > MAX_FILE_POS ||
+              data_start > MAX_FILE_POS - offset ||
+              data_start + offset > MAX_FILE_POS - size) {
+            return {heif_error_Invalid_input,
+                    heif_suberror_Security_limit_exceeded,
+                    "iloc data pointers out of allowed range"};
+          }
+          const uint64_t read_end = data_start + offset + size;
+          StreamReader::grow_status status = istr->wait_for_file_size(read_end);
+          if (status == StreamReader::grow_status::size_beyond_eof) {
+            dest->clear();
+            std::stringstream sstr;
+            sstr << "Extent in iloc box references data outside of file bounds "
+                 << "(points to file position " << data_start << ")\n";
+            return {heif_error_Invalid_input,
+                    heif_suberror_End_of_data,
+                    sstr.str()};
+          }
+          else if (status == StreamReader::grow_status::timeout) {
+            return {heif_error_Invalid_input,
+                    heif_suberror_End_of_data};
+          }
+          extent_length = offset + size;
+        }
+        else {
+          uint64_t probe_end = std::numeric_limits<uint64_t>::max();
+          const uint64_t max_mem = limits->max_memory_block_size;
+          if (max_mem) {
+            const uint64_t remaining_mem = (dest->size() < max_mem) ? (max_mem - dest->size()) : 0;
+            if (offset <= MAX_FILE_POS &&
+                data_start <= MAX_FILE_POS - offset &&
+                remaining_mem < MAX_FILE_POS - (data_start + offset)) {
+              // Probe at most one byte past max_memory_block_size so an oversized
+              // implicit extent is rejected before preloading the entire tail.
+              probe_end = data_start + offset + remaining_mem + 1;
+            }
+          }
+          const uint64_t file_size = istr->request_range(data_start, probe_end);
+          if (file_size == 0) {
+            if (Error err = istr->get_error()) {
+              return err;
+            }
+            return {heif_error_Invalid_input,
+                    heif_suberror_End_of_data,
+                    "Implicit iloc extent runs past the end of the file"};
+          }
+          if (file_size < data_start) {
+            return {heif_error_Invalid_input,
+                    heif_suberror_End_of_data,
+                    "Implicit iloc extent runs past the end of the file"};
+          }
+          extent_length = file_size - data_start;
+        }
+      }
+      else if (item->construction_method == 1 && idat) {
+        if (idat->get_box_size() < idat->get_header_size()) {
+          return {heif_error_Invalid_input,
+                  heif_suberror_End_of_data,
+                  "idat box size is smaller than its header"};
+        }
+        const uint64_t idat_payload_size = idat->get_box_size() - idat->get_header_size();
+        if (idat_payload_size < data_start) {
+          return {heif_error_Invalid_input,
+                  heif_suberror_End_of_data,
+                  "Implicit iloc extent runs past the end of the idat box"};
+        }
+        extent_length = idat_payload_size - data_start;
+      }
+    }
+
     // --- data that was appended in memory (append_data()) and not written to a file yet
 
     // This is the case for items added to a context that is being written. There may be no
     // input stream at all (writer-only context), and even if there is one (context read from
     // a file, then modified), the stream does not contain this data.
-
-    if (!extent.data.empty() || extent.length == 0) {
+    if (extent.is_in_memory) {
       uint64_t skip_len = std::min(offset, extent.length);
       offset -= skip_len;
 
@@ -1909,13 +1996,13 @@ Error Box_iloc::read_data(heif_item_id item_id,
 
       if (extent.offset > MAX_FILE_POS ||
           item->base_offset > MAX_FILE_POS ||
-          extent.length > MAX_FILE_POS) {
+          extent_length > MAX_FILE_POS) {
         return {heif_error_Invalid_input,
                 heif_suberror_Security_limit_exceeded,
                 "iloc data pointers out of allowed range"};
       }
 
-      StreamReader::grow_status status = istr->wait_for_file_size(extent.offset + item->base_offset + extent.length);
+      StreamReader::grow_status status = istr->wait_for_file_size(extent.offset + item->base_offset + extent_length);
       if (status == StreamReader::grow_status::size_beyond_eof) {
         // Out-of-bounds
         // TODO: I think we should not clear this. Maybe we want to try reading again later and
@@ -1939,10 +2026,10 @@ Error Box_iloc::read_data(heif_item_id item_id,
 
       // skip to reading offset
 
-      uint64_t skip_len = std::min(offset, extent.length);
+      uint64_t skip_len = std::min(offset, extent_length);
       offset -= skip_len;
 
-      uint64_t read_len = std::min(extent.length - skip_len, size);
+      uint64_t read_len = std::min(extent_length - skip_len, size);
 
       if (offset > 0) {
         continue;
@@ -1959,8 +2046,8 @@ Error Box_iloc::read_data(heif_item_id item_id,
       auto max_memory_block_size = limits->max_memory_block_size;
       if (max_memory_block_size && max_memory_block_size - old_size < read_len) {
         std::stringstream sstr;
-        sstr << "iloc box contained " << extent.length << " bytes, total memory size would be "
-             << (old_size + extent.length) << " bytes, exceeding the security limit of "
+        sstr << "iloc box contained " << extent_length << " bytes, total memory size would be "
+             << (old_size + extent_length) << " bytes, exceeding the security limit of "
              << max_memory_block_size << " bytes";
 
         return {heif_error_Memory_allocation_error,
@@ -2013,10 +2100,10 @@ Error Box_iloc::read_data(heif_item_id item_id,
       // and fell into the "Not enough data" check below, which broke per-tile
       // and per-icef-unit reads of uncompressed items stored in 'idat'
       // (unc_decoder::get_compressed_image_data_uncompressed()).
-      uint64_t skip_len = std::min(offset, extent.length);
+      uint64_t skip_len = std::min(offset, extent_length);
       offset -= skip_len;
 
-      uint64_t read_len = std::min(extent.length - skip_len, size);
+      uint64_t read_len = std::min(extent_length - skip_len, size);
 
       if (offset > 0) {
         continue;
@@ -2117,10 +2204,12 @@ Error Box_iloc::append_data(heif_item_id item_ID,
       Extent& e = m_items[idx].extents.back();
       e.data.insert(e.data.end(), data.begin(), data.end());
       e.length = e.data.size();
+      e.is_in_memory = true;
       return Error::Ok;
     }
 
     extent.data = data;
+    extent.is_in_memory = true;
   }
 
   if (construction_method == 1) {
