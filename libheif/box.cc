@@ -1872,7 +1872,7 @@ Error Box_iloc::read_data(heif_item_id item_id,
     // (only for extents parsed from a file, which carry no in-memory data)
     // so the branches below can use a concrete length.
     uint64_t extent_length = extent.length;
-    if (extent_length == 0 && extent.data.empty()) {
+    if (extent_length == 0 && !extent.is_in_memory) {
       if (extent.offset > MAX_FILE_POS || item->base_offset > MAX_FILE_POS) {
         return {heif_error_Invalid_input,
                 heif_suberror_Security_limit_exceeded,
@@ -1908,7 +1908,19 @@ Error Box_iloc::read_data(heif_item_id item_id,
           extent_length = offset + size;
         }
         else {
-          const uint64_t file_size = istr->request_range(data_start, std::numeric_limits<uint64_t>::max());
+          uint64_t probe_end = std::numeric_limits<uint64_t>::max();
+          const uint64_t max_mem = limits->max_memory_block_size;
+          if (max_mem) {
+            const uint64_t remaining_mem = (dest->size() < max_mem) ? (max_mem - dest->size()) : 0;
+            if (offset <= MAX_FILE_POS &&
+                data_start <= MAX_FILE_POS - offset &&
+                remaining_mem < MAX_FILE_POS - (data_start + offset)) {
+              // Probe at most one byte past max_memory_block_size so an oversized
+              // implicit extent is rejected before preloading the entire tail.
+              probe_end = data_start + offset + remaining_mem + 1;
+            }
+          }
+          const uint64_t file_size = istr->request_range(data_start, probe_end);
           if (file_size == 0) {
             if (Error err = istr->get_error()) {
               return err;
@@ -1946,7 +1958,7 @@ Error Box_iloc::read_data(heif_item_id item_id,
     // This is the case for items added to a context that is being written. There may be no
     // input stream at all (writer-only context), and even if there is one (context read from
     // a file, then modified), the stream does not contain this data.
-    if (!extent.data.empty()) {
+    if (extent.is_in_memory) {
       uint64_t skip_len = std::min(offset, extent.length);
       offset -= skip_len;
 
@@ -2191,10 +2203,12 @@ Error Box_iloc::append_data(heif_item_id item_ID,
       Extent& e = m_items[idx].extents.back();
       e.data.insert(e.data.end(), data.begin(), data.end());
       e.length = e.data.size();
+      e.is_in_memory = true;
       return Error::Ok;
     }
 
     extent.data = data;
+    extent.is_in_memory = true;
   }
 
   if (construction_method == 1) {

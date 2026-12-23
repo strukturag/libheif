@@ -569,6 +569,7 @@ public:
     uint64_t length = 0;
 
     std::vector<uint8_t> data; // only used when writing data
+    bool is_in_memory = false; // distinguishes empty appended extents from implicit file-backed extents
   };
 
   struct Item

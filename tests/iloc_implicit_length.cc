@@ -40,10 +40,12 @@
 
 #include "catch_amalgamated.hpp"
 #include "libheif/heif.h"
+#include "libheif/heif_items.h"
 #include "test_utils.h"
 
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -387,5 +389,60 @@ TEST_CASE("iloc extent_length 0 v1 timeout fails instead of truncating") {
   REQUIRE(img == nullptr);
 
   heif_image_handle_release(handle);
+  heif_context_free(ctx);
+}
+
+TEST_CASE("zero-byte appended in-memory item stays in memory") {
+  heif_context* ctx = heif_context_alloc();
+  REQUIRE(ctx != nullptr);
+
+  heif_item_id item_id = 0;
+  heif_error err = heif_context_add_mime_item(ctx, "text/plain", heif_metadata_compression_off, nullptr, 0, &item_id);
+  REQUIRE(err.code == heif_error_Ok);
+
+  uint8_t* data = nullptr;
+  size_t data_size = 99;
+  err = heif_item_get_item_data(ctx, item_id, nullptr, &data, &data_size);
+  REQUIRE(err.code == heif_error_Ok);
+  REQUIRE(data_size == 0);
+  heif_release_item_data(ctx, &data);
+
+  heif_context_free(ctx);
+}
+
+TEST_CASE("unbounded implicit iloc read bounds EOF probe by max_memory_block_size") {
+  auto file = build_mdat_file();
+  std::vector<uint8_t> trailing(1024, 0xAB);
+  append(file, make_box("free", trailing));
+
+  RangeTrackingReaderData data{&file};
+  heif_reader reader{};
+  reader.reader_api_version = 2;
+  reader.get_position = tracking_get_position;
+  reader.read = tracking_read;
+  reader.seek = tracking_seek;
+  reader.wait_for_file_size = tracking_wait_for_file_size;
+  reader.request_range = tracking_request_range;
+  reader.preload_range_hint = tracking_preload_hint;
+  reader.release_file_range = tracking_release_range;
+  reader.release_error_msg = tracking_release_error_msg;
+
+  heif_context* ctx = heif_context_alloc();
+  REQUIRE(ctx != nullptr);
+  heif_error err = heif_context_read_from_reader(ctx, &reader, &data, nullptr);
+  REQUIRE(err.code == heif_error_Ok);
+
+  heif_security_limits* limits = heif_context_get_security_limits(ctx);
+  limits->max_memory_block_size = 16;
+
+  data.max_request_end = 0;
+  uint8_t* out = nullptr;
+  size_t out_size = 0;
+  err = heif_item_get_item_data(ctx, 1, nullptr, &out, &out_size);
+  REQUIRE(err.code == heif_error_Memory_allocation_error);
+  REQUIRE(data.max_request_end < file.size());
+  REQUIRE(data.max_request_end != std::numeric_limits<uint64_t>::max());
+
+  heif_release_item_data(ctx, &out);
   heif_context_free(ctx);
 }
