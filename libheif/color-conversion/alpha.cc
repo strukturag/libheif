@@ -128,7 +128,9 @@ Op_drop_alpha_plane::convert_colorspace(const std::shared_ptr<const HeifPixelIma
                                heif_channel_G,
                                heif_channel_B}) {
     if (input->has_channel(channel)) {
-      outimg->copy_new_channel_from(input, channel, channel, limits);
+      if (auto err = outimg->copy_new_channel_from(input, channel, channel, limits)) {
+        return err;
+      }
     }
   }
 
@@ -506,7 +508,9 @@ Op_adjust_alpha_bit_depth::convert_colorspace(const std::shared_ptr<const HeifPi
   for (heif_channel channel : {heif_channel_Y, heif_channel_Cb, heif_channel_Cr,
                                 heif_channel_R, heif_channel_G, heif_channel_B}) {
     if (input->has_channel(channel)) {
-      outimg->copy_new_channel_from(input, channel, channel, limits);
+      if (auto err = outimg->copy_new_channel_from(input, channel, channel, limits)) {
+        return err;
+      }
     }
   }
 

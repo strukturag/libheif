@@ -27,11 +27,13 @@
 #include <iomanip>
 #include "catch_amalgamated.hpp"
 #include "color-conversion/colorconversion.h"
+#include "color-conversion/alpha.h"
 #include "color-conversion/hdr_sdr.h"
 #include "color-conversion/monochrome.h"
 #include "color-conversion/rgb2yuv.h"
 #include "color-conversion/yuv2rgb.h"
 #include "image/pixelimage.h"
+#include "security_limits.h"
 #include <cmath>
 #include <algorithm>
 
@@ -1878,4 +1880,52 @@ TEST_CASE("bytes_per_sample_for_bit_depth", "[heif_image]")
   CHECK(s.get_bytes_per_sample(heif_channel_R) == 2);
   CHECK(s.get_bytes_per_sample(heif_channel_Alpha) == 0);
   CHECK(s.get_max_bytes_per_sample() == 2);
+}
+
+
+TEST_CASE("copy_new_channel_from errors propagate in color conversion", "[heif_image]")
+{
+  heif_color_conversion_options options{};
+  std::unique_ptr<heif_color_conversion_options_ext, void(*)(heif_color_conversion_options_ext*)>
+      options_ext(heif_color_conversion_options_ext_alloc(), heif_color_conversion_options_ext_free);
+  const uint32_t width = 64;
+  const uint32_t height = 64;
+
+  heif_security_limits limits = *heif_get_global_security_limits();
+  limits.max_total_memory = width * height * 2;
+  TotalMemoryTracker memory_tracker(&limits);
+
+  SECTION("Op_drop_alpha_plane propagates memory limit error") {
+    auto img = make_rgb_planar(width, height, 8, 8, 8);
+    img->fill_new_channel(heif_channel_Alpha, 255, width, height, 8, nullptr);
+    ColorState in_state(heif_colorspace_RGB, heif_chroma_444, true, 8);
+    ColorState out_state(heif_colorspace_RGB, heif_chroma_444, false, 8);
+
+    Op_drop_alpha_plane op;
+    auto result = op.convert_colorspace(img, in_state, out_state, options, *options_ext, &limits);
+    REQUIRE(!result);
+    CHECK(result.error().error_code == heif_error_Memory_allocation_error);
+    CHECK(result.error().sub_error_code == heif_suberror_Security_limit_exceeded);
+  }
+
+  SECTION("Op_adjust_alpha_bit_depth propagates memory limit error") {
+    auto img = make_rgb_planar(width, height, 8, 8, 8);
+    ColorState state(heif_colorspace_RGB, heif_chroma_444, false, 8);
+
+    Op_adjust_alpha_bit_depth op;
+    auto result = op.convert_colorspace(img, state, state, options, *options_ext, &limits);
+    REQUIRE(!result);
+    CHECK(result.error().error_code == heif_error_Memory_allocation_error);
+    CHECK(result.error().sub_error_code == heif_suberror_Security_limit_exceeded);
+  }
+
+  SECTION("Op_to_sdr_planes propagates memory limit error") {
+    auto img = make_rgb_planar(width, height, 16, 8, 8);
+
+    auto result = convert_colorspace(img, heif_colorspace_RGB, heif_chroma_interleaved_RGB,
+                                     nclx_profile::defaults(), 8, options, nullptr, &limits);
+    REQUIRE(!result);
+    CHECK(result.error().error_code == heif_error_Memory_allocation_error);
+    CHECK(result.error().sub_error_code == heif_suberror_Security_limit_exceeded);
+  }
 }
