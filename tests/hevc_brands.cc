@@ -247,7 +247,7 @@ std::vector<uint8_t> encode_hevc_grid()
   heif_image* tiles[2] = {create_gray_image(64, 100), create_gray_image(64, 150)};
 
   heif_image_handle* handle = nullptr;
-  err = heif_context_encode_grid(ctx, tiles, 1, 2, encoder, nullptr, &handle);
+  err = heif_context_encode_grid(ctx, tiles, 2, 1, encoder, nullptr, &handle);
   INFO("encoding error: " << (err.message ? err.message : ""));
   REQUIRE(err.code == heif_error_Ok);
 

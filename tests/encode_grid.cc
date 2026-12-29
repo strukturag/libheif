@@ -55,8 +55,8 @@
 //      and emits a truncated bitstream for edge tiles, decoding to padding
 //      (visible as green stripes on the bottom row / right column).
 //
-// We use a 451x461 source so that cutting into 128x128 tiles produces a
-// 4x4 grid in which the rightmost column (width 67) and bottom row
+// We use a 451x333 source so that cutting into 128x128 tiles produces a
+// 4-column, 3-row grid in which the rightmost column (width 67) and bottom row
 // (height 77) hit the extend_to_size_with_zero() padding path. The image
 // is created as interleaved RGB because heif_context_encode_grid's
 // implementation reads tile_width via tiles[0]->get_width(heif_channel_interleaved)
@@ -65,10 +65,10 @@
 namespace {
 
 constexpr uint32_t kSourceWidth  = 451;
-constexpr uint32_t kSourceHeight = 461;
+constexpr uint32_t kSourceHeight = 333;
 constexpr uint32_t kTileSize     = 128;
 constexpr uint16_t kCols = (kSourceWidth  + kTileSize - 1) / kTileSize;  // 4
-constexpr uint16_t kRows = (kSourceHeight + kTileSize - 1) / kTileSize;  // 4
+constexpr uint16_t kRows = (kSourceHeight + kTileSize - 1) / kTileSize;  // 3
 constexpr int kChannels = 3;  // RGB interleaved
 
 // Smooth gradients — easy for lossy codecs to roundtrip with small error,
@@ -161,12 +161,9 @@ void run_encode_grid_roundtrip(heif_compression_format format,
   heif_context* ctx = heif_context_alloc();
   REQUIRE(ctx != nullptr);
 
-  // The grid input here is symmetric (kRows == kCols == 4) so the rows/cols
-  // argument-order ambiguity between the public header and the .cc impl
-  // does not affect this test.
   heif_image_handle* grid_handle = nullptr;
   heif_error err = heif_context_encode_grid(ctx, tiles.data(),
-                                            kRows, kCols,
+                                            kCols, kRows,
                                             encoder, nullptr, &grid_handle);
   // Regression for #1827: pre-fix, the AOM/Kvazaar/Rav1e/SVT/uvg266/vvenc
   // plugins aborted (SIGABRT) on the second tile, so this line never returned.
@@ -192,6 +189,13 @@ void run_encode_grid_roundtrip(heif_compression_format format,
   heif_image_handle* rhandle = nullptr;
   REQUIRE(heif_context_get_primary_image_handle(rctx, &rhandle).code == heif_error_Ok);
 
+  heif_image_tiling tiling{};
+  REQUIRE(heif_image_handle_get_image_tiling(rhandle, 0, &tiling).code == heif_error_Ok);
+  REQUIRE(tiling.num_columns == kCols);
+  REQUIRE(tiling.num_rows == kRows);
+  REQUIRE(tiling.image_width == kCols * kTileSize);
+  REQUIRE(tiling.image_height == kRows * kTileSize);
+
   heif_image* dec = nullptr;
   REQUIRE(heif_decode_image(rhandle, &dec,
                             heif_colorspace_RGB, heif_chroma_interleaved_RGB,
@@ -210,9 +214,9 @@ void run_encode_grid_roundtrip(heif_compression_format format,
       {200u, 200u},   // middle tile, interior
       {448u, 100u},   // right column tile
       {448u, 200u},   // right column tile
-      {100u, 458u},   // bottom row tile
-      {200u, 458u},   // bottom row tile
-      {448u, 458u},   // bottom-right corner tile
+      {100u, kSourceHeight - 3},   // bottom row tile
+      {200u, kSourceHeight - 3},   // bottom row tile
+      {448u, kSourceHeight - 3},   // bottom-right corner tile
   };
 
   for (const auto& pt : sample_points) {
@@ -345,7 +349,7 @@ TEST_CASE("heif_context_encode_grid roundtrip - uncompressed YCbCr 4:2:0 planar"
 
   heif_image_handle* grid_handle = nullptr;
   REQUIRE(heif_context_encode_grid(ctx, tiles.data(),
-                                   kRows, kCols,
+                                   kCols, kRows,
                                    encoder, nullptr, &grid_handle).code == heif_error_Ok);
   REQUIRE(grid_handle != nullptr);
 
@@ -458,9 +462,9 @@ TEST_CASE("grid encoding tile-by-tile - uncompressed YCbCr 4:2:0 (extract_area e
       {200u, 200u},   // middle tile (interior)
       {448u, 100u},   // right-column tile (x near right edge)
       {448u, 200u},   // right-column tile
-      {100u, 458u},   // bottom-row tile (y near bottom edge)
-      {200u, 458u},   // bottom-row tile
-      {448u, 458u},   // bottom-right corner tile
+      {100u, kSourceHeight - 3},   // bottom-row tile (y near bottom edge)
+      {200u, kSourceHeight - 3},   // bottom-row tile
+      {448u, kSourceHeight - 3},   // bottom-right corner tile
   };
 
   for (const auto& pt : sample_points) {
