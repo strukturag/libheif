@@ -104,9 +104,9 @@ heif_error heif_image_handle_decode_image_tile(const heif_image_handle* in_handl
  * none of them has. A grid whose tiles differ in this is refused when it is decoded.
  *
  * @param ctx The file context
- * @param tiles User allocated array of images that will form the grid.
- * @param rows The number of rows in the grid.
+ * @param tiles User allocated array of images in row-major order.
  * @param columns The number of columns in the grid.
+ * @param rows The number of rows in the grid.
  * @param encoder Defines the encoder to use. See heif_context_get_encoder_for_format()
  * @param input_options Optional, may be nullptr.
  * @param out_image_handle Returns a handle to the grid. The caller is responsible for freeing it.
@@ -115,8 +115,8 @@ heif_error heif_image_handle_decode_image_tile(const heif_image_handle* in_handl
 LIBHEIF_API
 heif_error heif_context_encode_grid(heif_context* ctx,
                                     heif_image** tiles,
-                                    uint16_t rows,
                                     uint16_t columns,
+                                    uint16_t rows,
                                     heif_encoder* encoder,
                                     const heif_encoding_options* input_options,
                                     heif_image_handle** out_image_handle);
