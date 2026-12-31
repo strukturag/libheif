@@ -76,7 +76,7 @@ Error HEVCDecoderConfigurationRecord::parse(BitstreamRange& range, const heif_se
 
     NalArray array;
 
-    array.m_array_completeness = (byte >> 6) & 1;
+    array.m_array_completeness = (byte >> 7) & 1;
     array.m_NAL_unit_type = (byte & 0x3F);
 
     int nUnits = range.read16();
@@ -154,7 +154,7 @@ Error HEVCDecoderConfigurationRecord::write(StreamWriter& writer) const
 
   for (const HEVCDecoderConfigurationRecord::NalArray& array : m_nal_array) {
 
-    writer.write8((uint8_t) (((array.m_array_completeness & 1) << 6) |
+    writer.write8((uint8_t) (((array.m_array_completeness & 1) << 7) |
                              (array.m_NAL_unit_type & 0x3F)));
 
     size_t nUnits = array.m_nal_units.size();
