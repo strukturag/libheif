@@ -229,3 +229,31 @@ TEST_CASE("SPS chroma_format_idc out of range is rejected")
   CHECK(err.sub_error_code == heif_suberror_Invalid_parameter_value);
   CHECK(err.message.find("chroma_format_idc") != std::string::npos);
 }
+
+
+TEST_CASE("hvcC stores array_completeness in the most significant bit")
+{
+  // ISO/IEC 14496-15:2024, 8.3.2.1.2: completeness, reserved zero, six-bit NAL unit type.
+  HEVCDecoderConfigurationRecord config{};
+  config.configuration_version = 1;
+  config.bit_depth_luma = config.bit_depth_chroma = 8;
+  config.m_nal_array.push_back({1, 33, {rainbow_sps}});
+
+  StreamWriter writer;
+  REQUIRE(!config.write(writer));
+  auto data = writer.get_data();
+  constexpr size_t first_array = 23;
+  REQUIRE(data.size() > first_array);
+  CHECK(static_cast<int>(data[first_array]) == 0xa1);
+
+  // Feed the parser a known header independently of the writer.
+  for (uint8_t header : {uint8_t{0xa1}, uint8_t{0x21}}) {
+    data[first_array] = header;
+    BitstreamRange range(std::make_shared<StreamReader_memory>(data.data(), data.size(), false), data.size());
+    HEVCDecoderConfigurationRecord parsed{};
+    REQUIRE(!parsed.parse(range, heif_get_global_security_limits()));
+    REQUIRE(parsed.m_nal_array.size() == 1);
+    CHECK(parsed.m_nal_array[0].m_array_completeness == (header == 0xa1));
+    CHECK(parsed.m_nal_array[0].m_NAL_unit_type == 33);
+  }
+}
