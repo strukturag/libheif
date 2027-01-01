@@ -37,6 +37,14 @@ Result<std::vector<uint8_t>> Decoder_AVC::read_bitstream_configuration_data() co
 }
 
 
+Error Decoder_AVC::prepare_compressed_data_for_decoding(std::vector<uint8_t>& compressed_data,
+                                                        size_t configuration_data_size) const
+{
+  return expand_nal_unit_lengths_to_4bytes(compressed_data, configuration_data_size,
+                                           m_avcC->get_configuration().lengthSize);
+}
+
+
 int Decoder_AVC::get_luma_bits_per_pixel() const
 {
   return m_avcC->get_configuration().bit_depth_luma;

@@ -360,6 +360,57 @@ split_nal_units_4byte_length_prefixed(const uint8_t* data, size_t size)
 }
 
 
+// Each expanded NAL unit needs up to 3 more bytes here and another 16 bytes in
+// split_nal_units_4byte_length_prefixed(), so many tiny units would need far more memory than
+// the size of the file. Real images are far below this limit: HEVC allows at most 600 slice
+// segments per picture up to level 6.2, and one decode accepts at most 8 pictures.
+static const size_t MAX_EXPANDED_NAL_UNITS = 65536;
+
+Error expand_nal_unit_lengths_to_4bytes(std::vector<uint8_t>& data,
+                                        size_t configuration_data_size,
+                                        int nal_length_size)
+{
+  if (nal_length_size < 1 || nal_length_size >= 4) {
+    return Error::Ok;
+  }
+
+  const size_t length_size = static_cast<size_t>(nal_length_size);
+  size_t ptr = configuration_data_size;
+
+  std::vector<uint8_t> expanded(data.begin(), data.begin() + ptr);
+  expanded.reserve(data.size() + 16);
+
+  size_t num_nal_units = 0;
+
+  while (ptr < data.size()) {
+    if (++num_nal_units > MAX_EXPANDED_NAL_UNITS) {
+      return Error{heif_error_Invalid_input,
+                   heif_suberror_Unspecified,
+                   "Image data was rejected because it contains too many NAL units."};
+    }
+
+    size_t nal_size = 0;
+    for (size_t i = 0; i < length_size && ptr + i < data.size(); i++) {
+      nal_size = (nal_size << 8) | data[ptr + i];
+    }
+
+    if (length_size + nal_size > data.size() - ptr) {
+      return Error{heif_error_Invalid_input,
+                   heif_suberror_End_of_data,
+                   "NAL unit exceeds the available image data."};
+    }
+
+    expanded.insert(expanded.end(), 4 - length_size, 0);
+    expanded.insert(expanded.end(), data.begin() + ptr, data.begin() + ptr + length_size + nal_size);
+    ptr += length_size + nal_size;
+  }
+
+  data = std::move(expanded);
+
+  return Error::Ok;
+}
+
+
 Result<uint32_t> count_nal_coded_pictures(const std::vector<uint8_t>& data,
                                           heif_compression_format codec)
 {

@@ -40,6 +40,14 @@ Result<std::vector<uint8_t>> Decoder_HEVC::read_bitstream_configuration_data() c
 }
 
 
+Error Decoder_HEVC::prepare_compressed_data_for_decoding(std::vector<uint8_t>& compressed_data,
+                                                         size_t configuration_data_size) const
+{
+  return expand_nal_unit_lengths_to_4bytes(compressed_data, configuration_data_size,
+                                           m_hvcC->get_configuration().m_length_size);
+}
+
+
 int Decoder_HEVC::get_luma_bits_per_pixel() const
 {
   return m_hvcC->get_configuration().bit_depth_luma;
