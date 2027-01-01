@@ -57,6 +57,14 @@ struct ImageSize
 std::vector<std::pair<const uint8_t*, size_t>>
 split_nal_units_4byte_length_prefixed(const uint8_t* data, size_t size);
 
+// The decoder plugins and split_nal_units_4byte_length_prefixed() expect 4-byte NAL unit
+// lengths, but the avcC/hvcC/vvcC may declare shorter ones for the image data. Expand the
+// lengths in the image data (everything after the first `configuration_data_size` bytes, which
+// already use 4-byte lengths) to 4 bytes.
+Error expand_nal_unit_lengths_to_4bytes(std::vector<uint8_t>& data,
+                                        size_t configuration_data_size,
+                                        int nal_length_size);
+
 // Scan the complete length-prefixed buffer that will be submitted to a NAL
 // decoder. Invalid framing is an error, not a partial picture count.
 Result<uint32_t> count_nal_coded_pictures(const std::vector<uint8_t>& data,
