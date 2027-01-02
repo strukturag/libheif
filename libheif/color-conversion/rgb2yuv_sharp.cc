@@ -41,7 +41,7 @@ static uint16_t Shift(uint16_t v, int input_bits, int output_bits)
   if (input_bits == output_bits) return v;
   if (output_bits > input_bits) {
     int shift1 = output_bits - input_bits;
-    int shift2 = 8 - shift1;
+    int shift2 = input_bits - shift1;
     return (uint16_t) ((v << shift1) | (v >> shift2));
   }
   else {
