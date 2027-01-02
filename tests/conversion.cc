@@ -1879,3 +1879,35 @@ TEST_CASE("bytes_per_sample_for_bit_depth", "[heif_image]")
   CHECK(s.get_bytes_per_sample(heif_channel_Alpha) == 0);
   CHECK(s.get_max_bytes_per_sample() == 2);
 }
+
+#ifdef HAVE_LIBSHARPYUV
+TEST_CASE("SharpYUV 10 to 12 bit alpha expansion") {
+  heif_color_conversion_options opt{
+    .preferred_chroma_downsampling_algorithm = heif_chroma_downsampling_sharp_yuv,
+    .preferred_chroma_upsampling_algorithm = heif_chroma_upsampling_bilinear,
+    .only_use_preferred_chroma_algorithm = true
+  };
+  heif_color_conversion_options_ext ext{
+    .alpha_composition_mode = heif_alpha_composition_mode_none
+  };
+  ColorState src(heif_colorspace_RGB, heif_chroma_444, true, 10);
+  ColorState dst(heif_colorspace_YCbCr, heif_chroma_420, true, 12);
+  nclx_default_if_undefined(src);
+  nclx_default_if_undefined(dst);
+  auto image = std::make_shared<HeifPixelImage>();
+  REQUIRE(MakeTestImage(src, 4, 2, image.get()));
+  size_t stride;
+  auto a = reinterpret_cast<uint16_t*>(image->get_channel_memory(heif_channel_Alpha, &stride));
+  a[0] = 256; a[1] = 513; a[2] = 514; a[3] = 1023;
+  ColorConversionPipeline pipe;
+  REQUIRE(pipe.construct_pipeline(src, dst, opt, ext));
+  auto out = pipe.convert_image(image, nullptr);
+  REQUIRE(out);
+  auto b = reinterpret_cast<const uint16_t*>((*out)->get_channel_memory(heif_channel_Alpha, &stride));
+  CHECK(b[0] == 1025);
+  CHECK(b[1] == 2054);
+  CHECK(b[2] == 2058);
+  CHECK(b[3] == 4095);
+  CHECK(b[1] < b[2]);
+}
+#endif
