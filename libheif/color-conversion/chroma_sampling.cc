@@ -383,7 +383,7 @@ Op_YCbCr444_to_YCbCr422_average<Pixel>::convert_colorspace(const std::shared_ptr
   // --- fill right border if the image size is odd
 
   if (width & 1) {
-    for (uint32_t y = 0; y < height - 1; y++) {
+    for (uint32_t y = 0; y < height; y++) {
       out_cb[y * out_cb_stride + cwidth - 1] = (Pixel) in_cb[y * in_cb_stride + width - 1];
       out_cr[y * out_cr_stride + cwidth - 1] = (Pixel) in_cr[y * in_cr_stride + width - 1];
     }
