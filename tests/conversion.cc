@@ -1879,3 +1879,66 @@ TEST_CASE("bytes_per_sample_for_bit_depth", "[heif_image]")
   CHECK(s.get_bytes_per_sample(heif_channel_Alpha) == 0);
   CHECK(s.get_max_bytes_per_sample() == 2);
 }
+
+
+TEST_CASE("Odd width average 444 to 422 right edge", "[color_conversion]")
+{
+  heif_color_conversion_options opt{
+    .preferred_chroma_downsampling_algorithm = heif_chroma_downsampling_average,
+    .preferred_chroma_upsampling_algorithm = heif_chroma_upsampling_bilinear,
+    .only_use_preferred_chroma_algorithm = true
+  };
+  heif_color_conversion_options_ext ext{
+    .alpha_composition_mode = heif_alpha_composition_mode_none
+  };
+
+  auto check_odd_width = [&](int bit_depth, int width, int height) {
+    ColorState src(heif_colorspace_YCbCr, heif_chroma_444, false, bit_depth);
+    ColorState dst(heif_colorspace_YCbCr, heif_chroma_422, false, bit_depth);
+    nclx_default_if_undefined(src);
+    nclx_default_if_undefined(dst);
+
+    auto image = std::make_shared<HeifPixelImage>();
+    REQUIRE(MakeTestImage(src, width, height, image.get()));
+
+    ColorConversionPipeline pipe;
+    REQUIRE(pipe.construct_pipeline(src, dst, opt, ext));
+    auto out = pipe.convert_image(image, nullptr);
+    REQUIRE(out);
+
+    const int half_max = 1 << (bit_depth - 1);
+    const int cwidth = (width + 1) / 2;
+
+    for (auto channel : {heif_channel_Cb, heif_channel_Cr}) {
+      const int expected = (channel == heif_channel_Cb)
+                               ? (half_max + 11)
+                               : (half_max + 22);
+      size_t stride = 0;
+      const uint8_t* raw = (*out)->get_channel_memory(channel, &stride);
+      REQUIRE(raw != nullptr);
+
+      for (int row = 0; row < height; ++row) {
+        for (int col = 0; col < cwidth; ++col) {
+          CAPTURE(bit_depth, width, height, channel, row, col);
+          if (bit_depth <= 8) {
+            CHECK(raw[row * stride + col] == expected);
+          } else {
+            const auto* p16 = reinterpret_cast<const uint16_t*>(raw);
+            CHECK(p16[row * (stride / sizeof(uint16_t)) + col] == expected);
+          }
+        }
+      }
+    }
+  };
+
+  SECTION("8-bit odd widths") {
+    check_odd_width(8, 5, 3);
+    check_odd_width(8, 5, 2);
+    check_odd_width(8, 5, 1);
+    check_odd_width(8, 1, 3);
+  }
+
+  SECTION("10-bit odd width") {
+    check_odd_width(10, 5, 3);
+  }
+}
